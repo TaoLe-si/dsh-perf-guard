@@ -450,6 +450,7 @@ test('subagent route denial gets recovery instructions without changing the erro
     assert.equal(decision.content[0], result.content[0])
     assert.match(decision.content[1].text, /`provider`、`model` 和 `reasoning_effort`/)
     assert.match(decision.content[1].text, /list_subagent_models/)
+    assert.match(decision.content[1].text, /插件 → 子智能体 → 模型选择.*新建主会话/)
     assert.deepEqual(result.error, { message: routeError })
     assert.equal(result.content.length, 1)
     assert.deepEqual(args, { provider: 'deepseek', model: 'gpt-6.2-sol' })

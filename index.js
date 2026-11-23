@@ -26,10 +26,11 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { DISCOVERY_TOOL, modelCatalogMiddleware } from './model-catalog.js'
+import { registerSubagentModelSwitch } from './subagent-model.js'
 
 export const inject = ['webServer']
 
-const VERSION = '1.9.5'
+const VERSION = '1.10.0'
 const ROUTE_PREFIX = '/api/perf-guard'
 const SESSION_SCAN_TTL_MS = 60 * 1000
 const MONITOR_INTERVAL_MS = 30 * 1000
@@ -1335,6 +1336,7 @@ const DENIED_CHILD_ROUTE = /^child LLM route "[^\r\n]+" is not allowed for this 
 const INVALID_CHILD_FIELDS = /^child LLM (?:`(?:provider|model|reasoning_effort)` must be non-empty|`provider` and `model` must be supplied together|`reasoning_effort` requires both `provider` and `model`; supply both or omit all three fields)$/
 const INVALID_DISCOVERY_FIELDS = /^(?:LLM provider "[^\r\n]+" is not allowed for this Session|`(?:provider|model)` must be non-empty|`model` requires `provider`)$/
 const DELEGATION_HINT = '性能守卫：不要重放被拒绝的参数。使用默认路由时，同时省略 `provider`、`model` 和 `reasoning_effort`。必须指定模型时，只能从 `list_subagent_models({})` 输出的 Session explicit child routes 中选，不要从宿主模型目录猜测授权。'
+const ENABLE_CHILD_MODELS_HINT = '当前会话没有授权名单。要跨模型委派，请由用户在「插件 → 子智能体 → 模型选择」授权精确路由、保存并新建主会话。重复查目录不会改变旧会话的授权。'
 const DISCOVERY_HINT = '性能守卫：不要重复相同参数。`list_subagent_models({})` 不带筛选条件；指定提供方或模型时须使用本会话授权的精确 ID。'
 const NO_ROUTE_HINT = '性能守卫：这次查询未返回可用的子代理模型。不要反复查询同一条件，也不要猜测路由。'
 
@@ -1369,7 +1371,9 @@ async function withSubagentRouteHint(exec, result, next) {
   if (typeof message !== 'string') return decision
   const args = exec.arguments ?? {}
   if (DELEGATION_TOOLS.has(exec.name) && (DENIED_CHILD_ROUTE.test(message) || INVALID_CHILD_FIELDS.test(message))) {
-    return withRouteGuidance(decision, result, DELEGATION_HINT, [args.provider, args.model, args.reasoning_effort].includes(''))
+    const text = message.endsWith('explicit selection is limited to the parent route')
+      ? `${DELEGATION_HINT} ${ENABLE_CHILD_MODELS_HINT}` : DELEGATION_HINT
+    return withRouteGuidance(decision, result, text, [args.provider, args.model, args.reasoning_effort].includes(''))
   }
   if (discovery && (DENIED_CHILD_ROUTE.test(message) || INVALID_DISCOVERY_FIELDS.test(message))) {
     return withRouteGuidance(decision, result, DISCOVERY_HINT, [args.provider, args.model].includes(''))
@@ -1385,6 +1389,7 @@ export function apply(ctx) {
     child.on('tools/execute', modelCatalogMiddleware(child))
     child.on('tools/post-execute', withSubagentRouteHint)
   })
+  ctx.inject(['tools', 'agents', 'subagents'], registerSubagentModelSwitch)
 
   /** 素材路由：浏览器以 <img>/background 请求，不会带自定义头，只做方法与路径校验。 */
   function assetGuard(handler) {

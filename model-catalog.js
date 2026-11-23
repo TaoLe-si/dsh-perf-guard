@@ -8,14 +8,22 @@ function unfiltered(args) {
     && Object.entries(args).every(([key, value]) => (key === 'provider' || key === 'model') && value === '')
 }
 
-function childPolicy(agent) {
-  let routes
+/** null means no recorded policy; undefined means the policy could not be read. */
+export function recordedChildRoutes(agent) {
   try {
     // rc.5 exposes this registered host-only projection through its keyed reader.
-    routes = agent.ctx.get('sessionProjections')?.stateOf?.(agent.session, POLICY_KEY)
+    const routes = agent.ctx.get('sessionProjections')?.stateOf?.(agent.session, POLICY_KEY)
+    if (routes === null || (Array.isArray(routes) && routes.length > 0
+      && routes.every(route => typeof route?.provider === 'string' && route.provider
+        && typeof route.model === 'string' && route.model))) return routes
   } catch {
-    // A directory can still be displayed, but must not imply any authorization.
+    // Never infer authorization when the projection is unavailable.
   }
+  return undefined
+}
+
+function childPolicy(agent) {
+  const routes = recordedChildRoutes(agent)
   if (routes === null) {
     const parent = agent.session.requestHeader?.()?.config ?? agent.options
     if (typeof parent?.provider === 'string' && parent.provider && typeof parent.model === 'string' && parent.model) {
@@ -23,10 +31,7 @@ function childPolicy(agent) {
     }
     return { source: 'no recorded policy or effective parent route', routes: [] }
   }
-  if (Array.isArray(routes) && routes.every(route => typeof route?.provider === 'string' && route.provider
-    && typeof route.model === 'string' && route.model)) {
-    return { source: 'recorded session policy', routes }
-  }
+  if (routes !== undefined) return { source: 'recorded session policy', routes }
   return { source: 'unknown (session policy could not be read)', routes: null }
 }
 

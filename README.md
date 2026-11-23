@@ -45,6 +45,23 @@ dsh plugin --profile desktop add github:TaoLe-si/dsh-perf-guard#v1.9.5
 
 **Session explicit child routes** 单独显示会话路由规则；没有记录策略时，DSH 只允许显式选择父代理当前的路由。目录可见不代表可以委派，指定非空 `provider` 或 `model` 仍走 DSH 原生校验。使用默认子代理时，请省略 `provider`、`model` 和 `reasoning_effort`，不要传空字符串。
 
+### 子 Agent 换模与跨模型委派（1.10.0）
+
+1. 在 DSH 打开 **插件 → 子智能体 → 模型选择**，启用后勾选要授权的 `provider` / `model` 组合并保存。
+2. **新建主会话**。DSH 在新会话创建时记录名单，子会话继承它；之后修改或关闭开关，不会改动已有会话的名单。
+3. 用 `list_subagent_models({})` 查看 **Session explicit child routes**，从授权项取精确 ID。主会话当前模型保持不变。
+
+创建时，原生 `subagent` 的 `provider`、`model` 可与主会话不同，例如：
+
+```text
+subagent({ name: "reviewer", description: "Review the changes", prompt: "Review the proposed change.", provider: "provider-b", model: "model-b" })
+switch_subagent_model({ agent: "reviewer", provider: "provider-b", model: "model-c" })
+```
+
+换模时，父 Agent 可把 `list_agents` 中在线直属子级的完整名称填入 `agent`；子 Agent 省略 `agent` 即切换自己。选择须同时被调用者与目标会话授权。省略 `reasoning_effort` 使用新模型的默认档位。选择记录在目标子会话，**从下一次尚未开始准备的模型请求生效**，不重启当前请求，不唤醒已结束的子 Agent，也不修改全局默认模型。该工具只在支持原生模型发现的 Agent 预设中可用。
+
+DSH 的标准及 PTC 预设默认只让 `subagent` 在启动时选模型；`subagent_fork` 如需第一轮就指定模型，应在对应原生工具的配置里启用 `modelSelection: true`，并保留其他配置。跨提供方委派或换模时，新提供方会收到目标会话仍在上下文中的历史；fork 子会话可能包含从主会话继承的历史。只授权可信提供方。
+
 ## 隐私与兼容性
 
 - 不采集遥测，不向第三方上传会话。重试仍通过 DSH 调用已配置的模型服务。宿主日志和最近错误摘要可能含模型名称或上游错误片段，分享排障信息前先检查内容。
