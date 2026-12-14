@@ -1,4 +1,6 @@
-import { DISCOVERY_TOOL, recordedChildRoutes } from './model-catalog.js'
+import { createAgentToolRegistry, watchAgentTools } from './agent-tools.js'
+import { DISCOVERY_TOOL, authorizedChildRoutes } from './model-catalog.js'
+import { allowsModelRoute } from './subagent-policy.js'
 
 const SWITCH_TOOL = 'switch_subagent_model'
 const ARGUMENT_KEYS = new Set(['agent', 'provider', 'model', 'reasoning_effort'])
@@ -17,14 +19,12 @@ function selectionFrom(args) {
   return { provider, model, ...(reasoning_effort === undefined ? {} : { reasoningEffort: reasoning_effort }) }
 }
 
-function assertRoute(agent, selection, label) {
-  const routes = recordedChildRoutes(agent)
-  if (routes === undefined) throw new Error(`Cannot read ${label} session's subagent model policy.`)
-  if (routes === null) {
-    throw new Error(`${label} session has no recorded subagent model policy. The user can enable Model selection under Plugins > Subagents, save permitted routes, and start a new root session.`)
-  }
-  if (!routes.some(({ provider, model }) => provider === selection.provider && model === selection.model)) {
-    throw new Error(`This route is not authorized by ${label} session. Check authorized routes, not the host catalog.`)
+function assertRoute(agent, selection, label, extraAllowed) {
+  if (extraAllowed) return
+  const routes = authorizedChildRoutes(agent)
+  if (routes === null) throw new Error(`Cannot read ${label} session's subagent model authorization.`)
+  if (!allowsModelRoute(routes, selection)) {
+    throw new Error(`This route is not authorized by the current subagent model selection setting for ${label} session. Check authorized routes, not the host catalog.`)
   }
 }
 
@@ -46,27 +46,35 @@ function verifyTarget(ctx, caller, target, root) {
   }
   if (targetRoot !== root) throw denied()
   const session = target.session
-  const identity = target.ctx.get('sessionProjections')?.snapshot?.(session, IDENTITY_KEY)?.values?.subagent
+  const projections = target.ctx.get('sessionProjections')
+  if (typeof projections?.getProjections !== 'function') throw denied()
+  const snapshot = projections.getProjections(session, IDENTITY_KEY)
+  const identity = snapshot?.values?.subagent
+  if (snapshot?.meta?.subagent?.error === true) throw denied()
   if (identity?.mode !== 'continuable' || !session.isOwnSeq?.(identity.seq)) throw denied()
 }
 
 const sameSelection = (a, b) => a?.provider === b?.provider && a?.model === b?.model && a?.reasoningEffort === b?.reasoningEffort
 
-export async function switchSubagentModel(ctx, args, exec) {
+export async function switchSubagentModel(ctx, args, exec, liveRoutes = () => []) {
   const selection = selectionFrom(args)
-  const { agent: caller, signal, toolSet } = exec
+  const { agent: caller, signal } = exec
   signal.throwIfAborted()
-  if (!caller || !ctx.tools.get(DISCOVERY_TOOL, caller, toolSet)) {
+  if (!caller || !ctx.tools.get(DISCOVERY_TOOL, caller)) {
     throw new Error('Subagent model selection is unavailable in this agent scope.')
   }
   const root = ctx.subagents.rootOf(caller)
   if (caller === root && args.agent === undefined) throw new Error('Specify a live direct child by name; this tool does not switch the main session model.')
-  assertRoute(caller, selection, 'The calling')
   const target = args.agent === undefined ? caller
     : ctx.agents.get(await ctx.subagents.resolveName(caller, args.agent, signal))
   signal.throwIfAborted()
   verifyTarget(ctx, caller, target, root)
-  if (target !== caller) assertRoute(target, selection, 'The target')
+  const authorize = () => {
+    const granted = allowsModelRoute(liveRoutes(), selection)
+    assertRoute(caller, selection, 'The calling', granted)
+    if (target !== caller) assertRoute(target, selection, 'The target', granted)
+  }
+  authorize()
   const model = target.model
   const llm = target.ctx.get('llm')
   if (typeof model?.select !== 'function' || typeof model.current !== 'function' || typeof llm?.resolveCallConfig !== 'function') {
@@ -79,12 +87,11 @@ export async function switchSubagentModel(ctx, args, exec) {
   signal.throwIfAborted()
   ctx.fiber?.assertActive?.()
   verifyTarget(ctx, caller, target, root)
-  if (!ctx.tools.get(DISCOVERY_TOOL, caller, toolSet) || target.model !== model
+  if (!ctx.tools.get(DISCOVERY_TOOL, caller) || target.model !== model
     || typeof target.ctx.get('llm')?.resolveCallConfig !== 'function') {
     throw new Error('Model selection became unavailable during validation.')
   }
-  assertRoute(caller, selection, 'The calling')
-  if (target !== caller) assertRoute(target, selection, 'The target')
+  authorize()
   const current = model.current()
   const changed = !sameSelection(current, selection)
   if (changed && !sameSelection(previous, current)) {
@@ -95,14 +102,17 @@ export async function switchSubagentModel(ctx, args, exec) {
   return { agent, ...selection, changed }
 }
 
-export function registerSubagentModelSwitch(ctx) {
-  if (typeof ctx.tools.resolve !== 'function' || typeof ctx.tools.get !== 'function'
+export function registerSubagentModelSwitch(ctx, liveRoutes) {
+  if (typeof ctx.tools?.include !== 'function' || typeof ctx.tools?.get !== 'function'
+    || typeof ctx.agents?.list !== 'function' || typeof ctx.agents?.get !== 'function'
     || typeof ctx.subagents.rootOf !== 'function' || typeof ctx.subagents.resolveName !== 'function'
     || typeof ctx.subagents.namesOf !== 'function') return
 
-  ctx.tools.register({
+  const tools = createAgentToolRegistry()
+  tools.register({
     name: SWITCH_TOOL,
-    description: 'Set the model for the next unprepared step of a live local subagent using an authorized session route. Does not start a turn or change the current request.',
+    host: 'independent',
+    description: 'Set the model for the next unprepared step of a live local subagent using an authorized child route. Does not start a turn or change the current request.',
     parameters: {
       type: 'object',
       properties: {
@@ -128,8 +138,15 @@ export function registerSubagentModelSwitch(ctx) {
         `${value.agent}: ${value.provider}/${value.model}${value.reasoningEffort ? ` (${value.reasoningEffort})` : ''}. `
         + (value.changed ? 'Selected for the next step that has not started preparation.' : 'Already selected. No change.') }],
     },
-    execute: (args, exec) => switchSubagentModel(ctx, args, exec),
-  }, {
-    when: ({ agent }) => agent !== undefined && ctx.tools.get(DISCOVERY_TOOL, agent) !== undefined,
+    execute: (args, exec) => switchSubagentModel(ctx, args, exec, liveRoutes),
+  })
+
+  ctx.effect(() => ctx.tools.include(tools))
+  watchAgentTools(ctx, tools, (agent) => {
+    try {
+      return agent !== undefined && ctx.tools.get(DISCOVERY_TOOL, agent) !== undefined ? [SWITCH_TOOL] : []
+    } catch {
+      return []
+    }
   })
 }

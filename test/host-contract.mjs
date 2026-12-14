@@ -430,7 +430,7 @@ test('waterfall 组合：只有最外层返回值算数（外层返回 undefined
   assert.equal(decision, undefined, '这正是「不透传就丢重试」的机制：宿主只读最外层返回值')
 })
 
-const routeError = 'child LLM route "deepseek/gpt-6.2-sol" is not allowed for this Session; without a recorded model-selection policy, explicit selection is limited to the parent route'
+const routeError = 'child LLM route "deepseek/gpt-6.2-sol" is not allowed by the current subagent model selection setting; while subagent model selection is disabled, explicit selection is limited to the parent route. Call `list_subagent_models`, if available, to see the routes you may select.'
 const routeFailure = message => Object.freeze({
   error: Object.freeze({ message }),
   isError: true,
@@ -450,7 +450,7 @@ test('subagent route denial gets recovery instructions without changing the erro
     assert.equal(decision.content[0], result.content[0])
     assert.match(decision.content[1].text, /`provider`、`model` 和 `reasoning_effort`/)
     assert.match(decision.content[1].text, /list_subagent_models/)
-    assert.match(decision.content[1].text, /插件 → 子智能体 → 模型选择.*新建主会话/)
+    assert.match(decision.content[1].text, /插件 → 子智能体 → 模型选择.*所有会话实时生效.*扩展子代理模型授权/)
     assert.deepEqual(result.error, { message: routeError })
     assert.equal(result.content.length, 1)
     assert.deepEqual(args, { provider: 'deepseek', model: 'gpt-6.2-sol' })
@@ -458,19 +458,19 @@ test('subagent route denial gets recovery instructions without changing the erro
   assert.equal(calls, 2)
 })
 
-test('empty route fields add a next-step correction and forbid replaying the same call', async () => {
+test('incomplete route fields add a next-step correction and forbid replaying the same call', async () => {
   const decision = await __internals.withSubagentRouteHint(
-    { name: 'list_subagent_models', arguments: { provider: '', model: '' } },
-    routeFailure('`provider` must be non-empty'),
+    { name: 'subagent', arguments: { provider: 'deepseek' } },
+    routeFailure('invalid arguments: child LLM `provider` and `model` must be supplied together. Call `list_subagent_models`, if available, to see the routes you may select.'),
     async () => ({ kind: 'accept' }),
   )
-  assert.match(decision.content[1].text, /不要重复相同参数/)
+  assert.match(decision.content[1].text, /不要重放被拒绝的参数/)
   assert.equal(decision.additionalContexts.length, 1)
   const [context] = decision.additionalContexts
   assert.equal(typeof context.id, 'string')
   assert.equal(context.role, 'user')
   assert.equal(context.source.kind, 'perf-guard')
-  assert.match(context.content[0].text, /授权的精确 ID/)
+  assert.match(context.content[0].text, /Authorized explicit child routes/)
 })
 
 test('empty successful discovery stops enumeration and adds a next-step correction', async () => {
@@ -486,9 +486,11 @@ test('empty successful discovery stops enumeration and adds a next-step correcti
 
 test('discovery validation suggests an empty request, not empty fields', async () => {
   const decision = await __internals.withSubagentRouteHint(
-    { name: 'list_subagent_models' }, routeFailure('`provider` must be non-empty'), async () => ({ kind: 'accept' }),
+    { name: 'list_subagent_models', arguments: { model: 'org/beta' } },
+    routeFailure('invalid arguments: `model` requires `provider`'), async () => ({ kind: 'accept' }),
   )
   assert.match(decision.content[1].text, /list_subagent_models\(\{\}\)/)
+  assert.equal(decision.additionalContexts.length, 1)
 })
 
 test('subagent hint passes through unrelated calls and explicit post-execution decisions', async () => {
@@ -534,41 +536,44 @@ test('resident session stats count idle agents without materializing history', (
   })
 })
 
-test('diagnostic and settings routes require native owner admission, not just the plugin header', async () => {
+test('routes use the admitted WebServer owner peer; writes require a page-capable owner', async () => {
   const routes = new Map()
   const stops = []
-  let admission = { rejection: 401 }
-  let connection = { admit: () => admission }
   apply({
     webServer: {
-      register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) },
+      register(route) { routes.set(route.path, route); return () => routes.delete(route.path) },
     },
-    get(name) { return name === 'connection' ? connection : undefined },
     inject() {},
     effect(start) { stops.push(start()) },
   })
-  async function request(path, method = 'GET', headers = { 'x-dsh-plugin': 'perf-guard' }) {
+  async function request(path, method = 'GET', { peer, headers = { 'x-dsh-plugin': 'perf-guard' } } = {}) {
     let status
     let body
-    await routes.get('/api/perf-guard/' + path)({ method, headers, on() {
+    await routes.get('/api/perf-guard/' + path).handler({ method, headers, on() {
       throw new Error('an unauthorized write must not read the body')
     } }, {
       writeHead(code) { status = code },
       end(output) { body = JSON.parse(output) },
-    })
+    }, peer)
     return { status, body }
   }
+  const pageOwner = { id: 'page', principal: { kind: 'owner' }, interactions: 'answer' }
+  const apiOwner = { id: 'api', principal: { kind: 'owner' }, interactions: 'none' }
+  const viewer = { id: 'viewer', principal: { kind: 'viewer' }, interactions: 'answer' }
   try {
-    for (const [path, method] of [['health', 'GET'], ['stats', 'GET'], ['retry', 'POST']]) {
-      assert.equal((await request(path, method)).status, 401)
+    for (const route of routes.values()) {
+      if (route.path.includes('/assets/')) {
+        assert.equal(route.auth, 'anonymous')
+        continue
+      }
+      assert.equal(route.auth, 'required')
     }
-    admission = { peer: { principal: { kind: 'other-principal' } } }
-    assert.equal((await request('stats')).status, 403)
-    admission = { peer: { principal: { kind: 'owner' } } }
-    assert.equal((await request('health', 'GET', {})).status, 403)
-    assert.equal((await request('health')).status, 200)
-    connection = undefined
-    assert.equal((await request('retry', 'POST')).status, 503)
+    assert.equal((await request('health')).status, 401)
+    assert.equal((await request('health', 'GET', { peer: viewer })).status, 403)
+    assert.equal((await request('health', 'GET', { peer: pageOwner, headers: {} })).status, 403)
+    assert.equal((await request('health', 'GET', { peer: pageOwner })).status, 200)
+    assert.equal((await request('health', 'GET', { peer: apiOwner })).status, 200)
+    assert.equal((await request('subagent-policy', 'POST', { peer: apiOwner })).status, 403)
   } finally {
     for (const stop of stops) stop()
   }

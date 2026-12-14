@@ -9,8 +9,7 @@
  *  3. 自动重试：按状态码分别开关 + 可选上限，只在「尚未吐出任何内容」时重试，
  *     避免重复输出；429 优先使用 Retry-After。
  *
- * 版本适配：同一份代码同时跑在 DSH 0.2.1-rc.4（旧契约）与 0.2.2-rc.1+（新契约）上。
- * 差别集中在三处，全部用「能力探测」而不是版本号判断：
+ * 版本适配：目标为 DSH 0.3.0-rc.1。流与重试契约仍用「能力探测」而不是版本号判断：
  *  - finish chunk 的 reason：旧版给 stopReason 文案，新版是判别式 kind='max-tokens'；
  *  - 失败对象：新版带归一化 code（TRANSPORT/TIMEOUT/EMPTY_RESPONSE/RATE_LIMIT/SERVER）；
  *  - agent/request-error 载荷：新版多一个 retryPolicy，且下游有原生
@@ -27,10 +26,13 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { DISCOVERY_TOOL, modelCatalogMiddleware } from './model-catalog.js'
 import { registerSubagentModelSwitch } from './subagent-model.js'
+import { registerExistingModelDelegation } from './subagent-delegate.js'
+import { existingSubagentPolicy, subagentPolicyConfig } from './subagent-policy.js'
 
 export const inject = ['webServer']
+export const Config = subagentPolicyConfig
 
-const VERSION = '1.10.0'
+const VERSION = '1.12.0'
 const ROUTE_PREFIX = '/api/perf-guard'
 const SESSION_SCAN_TTL_MS = 60 * 1000
 const MONITOR_INTERVAL_MS = 30 * 1000
@@ -1332,12 +1334,23 @@ function readBody(req) {
 }
 
 const DELEGATION_TOOLS = new Set(['subagent', 'subagent_fork'])
-const DENIED_CHILD_ROUTE = /^child LLM route "[^\r\n]+" is not allowed for this Session(?:; without a recorded model-selection policy, explicit selection is limited to the parent route)?$/
-const INVALID_CHILD_FIELDS = /^child LLM (?:`(?:provider|model|reasoning_effort)` must be non-empty|`provider` and `model` must be supplied together|`reasoning_effort` requires both `provider` and `model`; supply both or omit all three fields)$/
-const INVALID_DISCOVERY_FIELDS = /^(?:LLM provider "[^\r\n]+" is not allowed for this Session|`(?:provider|model)` must be non-empty|`model` requires `provider`)$/
-const DELEGATION_HINT = '性能守卫：不要重放被拒绝的参数。使用默认路由时，同时省略 `provider`、`model` 和 `reasoning_effort`。必须指定模型时，只能从 `list_subagent_models({})` 输出的 Session explicit child routes 中选，不要从宿主模型目录猜测授权。'
-const ENABLE_CHILD_MODELS_HINT = '当前会话没有授权名单。要跨模型委派，请由用户在「插件 → 子智能体 → 模型选择」授权精确路由、保存并新建主会话。重复查目录不会改变旧会话的授权。'
-const DISCOVERY_HINT = '性能守卫：不要重复相同参数。`list_subagent_models({})` 不带筛选条件；指定提供方或模型时须使用本会话授权的精确 ID。'
+const ROUTE_HINT_SUFFIX = '(?:\\.(?: Call `list_subagent_models`, if available, to see the routes you may select\\.)?)?'
+const ROUTE_HINT_ONLY = '(?: Call `list_subagent_models`, if available, to see the routes you may select\\.)?'
+const DENIED_CHILD_ROUTE = new RegExp(
+  '^child LLM route "[^\\r\\n]+" is not allowed by the current subagent model selection setting'
+  + '(?:; while subagent model selection is disabled, explicit selection is limited to the parent route)?'
+  + ROUTE_HINT_SUFFIX + '$',
+)
+const DENIED_PROVIDER = /^LLM provider "[^\r\n]+" is not allowed by the current subagent model selection setting$/
+const INVALID_CHILD_FIELDS = new RegExp(
+  '^(?:invalid arguments: )?child LLM '
+  + '(?:`provider` and `model` must be supplied together|`reasoning_effort` requires both `provider` and `model`; supply both or omit all three fields)\\.'
+  + ROUTE_HINT_ONLY + '$',
+)
+const INVALID_DISCOVERY_FIELDS = /^(?:invalid arguments: )?`model` requires `provider`$/
+const DELEGATION_HINT = '性能守卫：不要重放被拒绝的参数。使用默认路由时，同时省略 `provider`、`model` 和 `reasoning_effort`。必须指定模型时，只能从 `list_subagent_models({})` 输出的 Authorized explicit child routes 中选，不要从宿主模型目录猜测授权。'
+const ENABLE_CHILD_MODELS_HINT = '请由用户在「插件 → 子智能体 → 模型选择」勾选精确路由并保存；该名单对所有会话实时生效。需要替代委派入口时，可开启「设置 → 性能守卫 → 扩展子代理模型授权」后使用 `delegate_subagent_model`。'
+const DISCOVERY_HINT = '性能守卫：不要重复相同参数。`list_subagent_models({})` 不带筛选条件；指定提供方或模型时须使用 Authorized explicit child routes 中的精确 ID。'
 const NO_ROUTE_HINT = '性能守卫：这次查询未返回可用的子代理模型。不要反复查询同一条件，也不要猜测路由。'
 
 function withRouteGuidance(decision, result, text, addContext) {
@@ -1369,27 +1382,38 @@ async function withSubagentRouteHint(exec, result, next) {
 
   const message = result.error?.message
   if (typeof message !== 'string') return decision
-  const args = exec.arguments ?? {}
-  if (DELEGATION_TOOLS.has(exec.name) && (DENIED_CHILD_ROUTE.test(message) || INVALID_CHILD_FIELDS.test(message))) {
-    const text = message.endsWith('explicit selection is limited to the parent route')
-      ? `${DELEGATION_HINT} ${ENABLE_CHILD_MODELS_HINT}` : DELEGATION_HINT
-    return withRouteGuidance(decision, result, text, [args.provider, args.model, args.reasoning_effort].includes(''))
+  if (DELEGATION_TOOLS.has(exec.name)) {
+    if (DENIED_CHILD_ROUTE.test(message)) {
+      const text = message.includes('explicit selection is limited to the parent route')
+        ? `${DELEGATION_HINT} ${ENABLE_CHILD_MODELS_HINT}` : DELEGATION_HINT
+      return withRouteGuidance(decision, result, text, false)
+    }
+    if (INVALID_CHILD_FIELDS.test(message)) {
+      return withRouteGuidance(decision, result, DELEGATION_HINT, true)
+    }
   }
-  if (discovery && (DENIED_CHILD_ROUTE.test(message) || INVALID_DISCOVERY_FIELDS.test(message))) {
-    return withRouteGuidance(decision, result, DISCOVERY_HINT, [args.provider, args.model].includes(''))
+  if (discovery && (DENIED_CHILD_ROUTE.test(message) || DENIED_PROVIDER.test(message))) {
+    return withRouteGuidance(decision, result, DISCOVERY_HINT, false)
+  }
+  if (discovery && INVALID_DISCOVERY_FIELDS.test(message)) {
+    return withRouteGuidance(decision, result, DISCOVERY_HINT, true)
   }
   return decision
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
   const disposers = []
   const logger = ctx.logger
+  const subagentPolicy = existingSubagentPolicy(ctx, config)
 
   ctx.inject(['tools'], (child) => {
-    child.on('tools/execute', modelCatalogMiddleware(child))
+    child.on('tools/execute', modelCatalogMiddleware(child, subagentPolicy.routes))
     child.on('tools/post-execute', withSubagentRouteHint)
   })
-  ctx.inject(['tools', 'agents', 'subagents'], registerSubagentModelSwitch)
+  ctx.inject(['tools', 'agents', 'subagents'], (child) => {
+    registerSubagentModelSwitch(child, subagentPolicy.routes)
+    if (subagentPolicy.enabled) registerExistingModelDelegation(child, subagentPolicy.routes)
+  })
 
   /** 素材路由：浏览器以 <img>/background 请求，不会带自定义头，只做方法与路径校验。 */
   function assetGuard(handler) {
@@ -1406,8 +1430,8 @@ export function apply(ctx) {
     }
   }
 
-  function guard(methods, handler) {
-    return async (req, res) => {
+  function guard(methods, handler, { browserWrite = false } = {}) {
+    return async (req, res, peer) => {
       if (!methods.includes(req.method)) {
         sendJson(res, 405, { ok: false, error: methods.join('/') + ' only' })
         return
@@ -1417,17 +1441,17 @@ export function apply(ctx) {
         return
       }
       try {
-        // Exact WebServer routes do not inherit the shared /api handshake.
-        const connection = ctx.get('connection')
-        if (typeof connection?.admit !== 'function') {
-          sendJson(res, 503, { ok: false, error: 'DSH owner authentication unavailable' })
-          return
-        }
-        const admission = connection.admit(req)
-        if (admission?.peer?.principal?.kind !== 'owner') {
-          const status = admission?.rejection === 401 ? 401 : 403
+        // DSH 0.3.0 WebServer routes admit the request and pass its Peer here.
+        if (peer?.principal?.kind !== 'owner') {
+          const status = peer === undefined ? 401 : 403
           sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'forbidden' })
           return
+        }
+        if (browserWrite && req.method === 'POST') {
+          if (peer.interactions !== 'answer') {
+            sendJson(res, 403, { ok: false, error: '请在已登录的 DSH 页面修改授权。' })
+            return
+          }
         }
         await handler(req, res)
       } catch (error) {
@@ -1439,6 +1463,7 @@ export function apply(ctx) {
   const assetRoutes = [...ASSET_FILES].map(([name, contentType]) => ({
     kind: 'exact',
     path: ROUTE_PREFIX + '/assets/' + name,
+    auth: 'anonymous',
     handler: assetGuard(async (_req, res) => {
       const bytes = await readFile(assetPath(name))
       res.writeHead(200, {
@@ -1455,6 +1480,7 @@ export function apply(ctx) {
     {
       kind: 'exact',
       path: ROUTE_PREFIX + '/health',
+      auth: 'required',
       handler: guard(['GET'], async (_req, res) => {
         sendJson(res, 200, { ok: true, version: VERSION })
       }),
@@ -1462,6 +1488,7 @@ export function apply(ctx) {
     {
       kind: 'exact',
       path: ROUTE_PREFIX + '/stats',
+      auth: 'required',
       handler: guard(['GET'], async (_req, res) => {
         sendJson(res, 200, {
           ok: true,
@@ -1470,6 +1497,7 @@ export function apply(ctx) {
           residentSessions: residentSessionStats(ctx.get('agents')),
           sessions: await collectSessionStats(),
           retry: await loadRetryPrefs(),
+          subagentPolicy: subagentPolicy.status(),
           contract: {
             nativeRetryAvailable: nativeRetry,
             // 新契约：先 await next() 让原生重试表态，再决定是否自行重试。
@@ -1484,7 +1512,38 @@ export function apply(ctx) {
     },
     {
       kind: 'exact',
+      path: ROUTE_PREFIX + '/subagent-policy',
+      auth: 'required',
+      handler: guard(['GET', 'POST'], async (req, res) => {
+        if (req.method === 'GET') {
+          sendJson(res, 200, { ok: true, ...subagentPolicy.status() })
+          return
+        }
+        let body
+        try { body = await readBody(req) } catch {
+          sendJson(res, 400, { ok: false, error: '授权设置无效。' })
+          return
+        }
+        if (typeof body?.enabled !== 'boolean' || Object.keys(body).length !== 1) {
+          sendJson(res, 400, { ok: false, error: '授权设置只接受布尔开关。' })
+          return
+        }
+        if (body.enabled && subagentPolicy.status().selectedRoutes === 0) {
+          sendJson(res, 409, { ok: false, error: '请先在「插件 → 子智能体」启用模型选择并保存允许的路由。' })
+          return
+        }
+        try { await subagentPolicy.save(body.enabled) } catch {
+          sendJson(res, 409, { ok: false, error: '当前配置无法保存授权开关，扩展授权未更新。' })
+          return
+        }
+        // The config editor reconciles the Host plugin before resolving.
+        sendJson(res, 200, { ok: true, enabled: body.enabled })
+      }, { browserWrite: true }),
+    },
+    {
+      kind: 'exact',
       path: ROUTE_PREFIX + '/retry',
+      auth: 'required',
       handler: guard(['GET', 'POST'], async (req, res) => {
         if (req.method === 'GET') {
           sendJson(res, 200, { ok: true, retry: await loadRetryPrefs(), statuses: WATCHED_STATUSES })
@@ -1518,7 +1577,7 @@ export function apply(ctx) {
     }
     logger?.info?.(
       'perf-guard: LLM 契约 %s（%s）',
-      nativeRetry ? 'new (0.2.2-rc.1+)' : 'legacy (<=0.2.1-rc.4)',
+      nativeRetry ? 'new (providerRetryPolicy present)' : 'legacy (no providerRetryPolicy)',
       nativeRetry ? 'llm.providerRetryPolicy 存在，原生 llm-retry 可能已在同一 waterfall 上' : '无 providerRetryPolicy',
     )
     const off = child.on('llm/stream', (options, next) => withRetryAndLogging(child, options, next))
@@ -1617,4 +1676,3 @@ export const __internals = {
   withSubagentRouteHint,
   residentSessionStats,
 }
-

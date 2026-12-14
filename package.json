@@ -1,6 +1,6 @@
 {
   "name": "dsh-perf-guard",
-  "version": "1.10.0",
+  "version": "1.12.0",
   "description": "DSH 长会话优化插件：原生滚动兼容、模型目录、有限重试与可选冷会话缓存配置。",
   "type": "module",
   "main": "index.js",
@@ -13,8 +13,11 @@
   },
   "files": [
     "index.js",
+    "agent-tools.js",
     "model-catalog.js",
     "subagent-model.js",
+    "subagent-policy.js",
+    "subagent-delegate.js",
     "client.js",
     "cordis.patch.yml",
     "session-cache.patch.yml",
@@ -46,12 +49,12 @@
     "url": "https://github.com/TaoLe-si/dsh-perf-guard/issues"
   },
   "scripts": {
-    "test": "node --test test/host-smoke.mjs test/host-contract.mjs test/model-catalog.mjs test/subagent-model.mjs test/follow-sim.mjs test/hover-intent.mjs && node test/client-smoke.mjs",
-    "check": "node --check index.js && node --check model-catalog.js && node --check subagent-model.js && node --check client.js"
+    "test": "node --test test/host-smoke.mjs test/host-contract.mjs test/model-catalog.mjs test/subagent-model.mjs test/subagent-policy.mjs test/follow-sim.mjs test/hover-intent.mjs && node test/client-smoke.mjs",
+    "check": "node --check index.js && node --check agent-tools.js && node --check model-catalog.js && node --check subagent-model.js && node --check subagent-policy.js && node --check subagent-delegate.js && node --check client.js"
   },
   "engines": {
-    "node": ">=20",
-    "dsh": ">=0.2.1-rc.4 || >=0.2.2-rc.1"
+    "node": ">=24.22.3",
+    "dsh": "^0.3.0-rc.1"
   },
   "dsh": {
     "displayName": "性能守卫",

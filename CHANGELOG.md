@@ -1,9 +1,24 @@
 # Changelog
 
+## 1.12.0 — DSH 0.3.0 适配
+
+- 适配工具注册 API：移除已删除的 `register(tool, { when })`、`resolve()`、`executable()` 与 `toolSet`；子代理工具改经按 Agent 的注册表引入 `ctx.tools`，并在 Agent 创建、预设切换和 `tools/change` 时刷新。
+- 子代理提供方改用 `continuable` 能力声明；委派深度跟随 DSH 当前 `resolveMaxDepth()` 设置，不再硬编码为 1。
+- 子代理身份改读 `sessionProjections.getProjections`；原生模型授权与目录显示改读实时 `subagentModelSelection.allowedRoutes()`，并更新 DSH 0.3.0 的错误提示匹配。
+- 诊断路由改用 WebServer 准入后传入的 owner Peer；设置写入要求可应答页面（`interactions=answer`）的 owner。静态素材路由显式声明 `auth: 'anonymous'`。
+- `engines.dsh` 提升到 `^0.3.0-rc.1`，Node 要求 `>=24.22.3`；新增 `agent-tools.js` 并补齐测试。
+
+## 1.11.0 已有会话的子 Agent 授权
+
+- 新增默认关闭的配置档授权开关，允许已有会话使用所有者当前勾选的精确模型路由。
+- 新增 `delegate_subagent_model`；`switch_subagent_model` 支持实时扩展授权，仍检查子级归属和生命周期。
+- 原生会话名单与扩展名单分开显示；不改写历史授权，也不修改主会话模型。
+
 ## 1.10.0 子 Agent 模型切换
 
 - 新增 `switch_subagent_model`，允许在线本地子 Agent 切换自身模型，或由直属父 Agent 切换。只对下一次未准备的请求生效。
 - 复用 DSH 原生模型授权，支持在原生委派时选用与主会话不同的授权模型。插件不扩大授权，也不修改全局默认。
+- 目标离线、外部、非直属、跨树、无授权或验证期间退出时拒绝写入。
 
 ## 1.9.5 完整模型目录
 
