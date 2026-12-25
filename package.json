@@ -1,69 +1,24 @@
 {
-  "name": "dsh-perf-guard",
-  "version": "1.13.0",
-  "description": "DSH 长会话优化插件：原生滚动兼容、子代理换模、模型目录、有限重试与本地诊断。",
+  "name": "zcode-perf-guard",
+  "version": "0.1.0",
+  "description": "ZCode 性能守卫（非官方 overlay）：失败轮次有上限的自动重试 + 主聊天渲染降载。",
   "type": "module",
-  "main": "index.js",
-  "exports": {
-    ".": "./index.js",
-    "./client": "./client.js",
-    "./icon": "./icon.svg",
-    "./locale/*.json": "./locale/*.json",
-    "./package.json": "./package.json"
-  },
-  "files": [
-    "index.js",
-    "agent-tools.js",
-    "model-catalog.js",
-    "subagent-model.js",
-    "client.js",
-    "cordis.patch.yml",
-    "session-cache.patch.yml",
-    "assets/aurora.png",
-    "assets/sprig.png",
-    "icon.svg",
-    "locale/",
-    "README.md",
-    "LICENSE",
-    "CHANGELOG.md"
-  ],
-  "keywords": [
-    "deepseek-harness",
-    "dsh",
-    "dsh-plugin",
-    "cordis",
-    "performance",
-    "transcript",
-    "scroll",
-    "retry"
-  ],
+  "private": true,
   "license": "MIT",
   "author": "TaoLe-si",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/TaoLe-si/dsh-perf-guard.git"
   },
-  "homepage": "https://github.com/TaoLe-si/dsh-perf-guard#readme",
+  "homepage": "https://github.com/TaoLe-si/dsh-perf-guard/tree/zcode",
   "bugs": {
     "url": "https://github.com/TaoLe-si/dsh-perf-guard/issues"
   },
-  "scripts": {
-    "test": "node --test test/host-smoke.mjs test/host-contract.mjs test/model-catalog.mjs test/subagent-model.mjs test/auto-reveal.mjs test/hover-intent.mjs && node test/client-smoke.mjs",
-    "check": "node --check index.js && node --check agent-tools.js && node --check model-catalog.js && node --check subagent-model.js && node --check client.js"
-  },
   "engines": {
-    "node": "^24.22.3 || >=26.13.1",
-    "dsh": "^0.3.0-rc.3"
+    "node": ">=20"
   },
-  "dsh": {
-    "displayName": "性能守卫",
-    "description": "长会话渲染降载、原生滚动兼容、有限重试与本地诊断",
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": []
-    }
+  "scripts": {
+    "check": "node --check extension/main.mjs && node --check renderer/overlay.js && node --check scripts/overlay.mjs",
+    "test": "node --test test/extension.test.mjs test/overlay.test.mjs"
   }
 }

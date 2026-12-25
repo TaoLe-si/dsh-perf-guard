@@ -1,93 +1,98 @@
-# 性能守卫 · dsh-perf-guard
+# 性能守卫 · zcode-perf-guard
 
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的长会话插件。减少长对话在滚动和渲染时的开销，给临时模型请求失败提供有上限的重试，并补充子代理模型目录与在线换模。
+[ZCode](https://zcode.z.ai/) 的非官方性能移植版（本仓库 `zcode` 分支）。只移植 DSH 版的两个功能：
 
-Perf Guard for DSH reduces transcript rendering work, leaves scrolling to the DSH Chat, adds bounded retries and local diagnostics, and supplements the native subagent model catalog and live model switching. It does not delete sessions or stop agents.
+1. **失败轮次自动重试**（扩展宿主 + `sessions.write` 授权）
+2. **主聊天渲染性能降载**（渲染器 overlay，需要修改本机 `app.asar`）
+
+不包含诊断面板、子代理模型目录/换模或输出清理。
+
+## 为什么需要 overlay
+
+ZCode 4.2.1 的插件 API（hooks / 扩展宿主 / 插槽）没有 LLM 流中间件，也不能向主聊天 DOM 注入 CSS 或 JS；官方插槽明确只接受数据，样式由宿主决定，扩展视图只能打开自己的侧栏页面。因此 DSH 的 `llm/stream` 重试和 `client.js` 渲染优化不能通过标准插件实现。本分支按用户选择走非官方路线：
+
+- 自动重试用 ZCode 官方扩展宿主的会话读写 API，在**轮次级别**兜底（不是 HTTP/流级中间件；ZCode 内置的模型重试仍先工作）。
+- 渲染性能用安装脚本给 `resources/app.asar` 的 `out/renderer/index.html` 注入一段 CSS/JS overlay。已验证本机 ZCode Desktop 4.2.1；ZCode 升级会替换 `app.asar`，overlay 随之丢失，需要重新安装。
 
 ## 安装
 
-在 DSH 的插件管理界面添加下面的 GitHub 来源。使用 CLI 时，将 `desktop` 换成实际 profile 名；Web 通常为 `web`。
+要求：ZCode Desktop **4.2.1**、Node.js 20+（仅安装/开发时用）。安装插件并授权后，需要**完全退出 ZCode** 再运行 overlay 安装器。
 
-```sh
-dsh plugin --profile desktop add github:TaoLe-si/dsh-perf-guard#v1.13.0
+1. 将本目录作为本地插件市场添加到 ZCode（设置 → 插件市场 → 新增 / 添加本地来源；市场名 `zcode-perf-guard-marketplace`），或使用本机 CLI：
+
+   ```powershell
+   $zcode = "D:\Zcde\ZCode\resources\glm\zcode.cjs"
+   node $zcode plugins marketplace add "C:\Users\Administrator\.dsh\profiles\desktop\plugins\dsh-perf-guard" --scope user
+   node $zcode plugins install zcode-perf-guard@zcode-perf-guard-marketplace --scope user
+   node $zcode plugins enable zcode-perf-guard@zcode-perf-guard-marketplace --scope user
+   ```
+
+2. 在 ZCode 的插件详情页或启动页授权 `sessions.write`（插件激活后若未授权，会自动等待并每 5 秒重试订阅；授权后无需重启）。
+3. 完全退出 ZCode。
+4. 在本目录运行 overlay 安装器，然后重开 ZCode：
+
+   ```powershell
+   node scripts/overlay.mjs install
+   # 等价于默认查找 D:\Zcde\ZCode\resources\app.asar；也可以用 --app-asar 指定
+   ```
+
+5. 打开一个长对话验证：聊天滚动应更轻、代码/输出块限高；失败的空轮次会自动重发。可在 ZCode 开发者工具控制台执行 `window.__zcodePerfGuard` 查看或调整渲染 overlay 偏好。
+
+卸载 overlay（同样先完全退出 ZCode）：
+
+```powershell
+node scripts/overlay.mjs uninstall
 ```
 
-也可从 [GitHub Releases](https://github.com/TaoLe-si/dsh-perf-guard/releases) 获取固定版本的安装包。不需要 npm 账号或额外构建步骤。不要在同一个 profile 中同时使用 Bundle 安装和手工插入插件行。
+禁用插件或撤销 `sessions.write` 授权即可停止自动重试；overlay 的启用状态由 `localStorage`（键 `zcode-perf-guard:renderer`）保存。
 
-安装或升级后，打开 **设置 → 性能守卫**。更新已加载的宿主代码时，先等正在运行的工作结束，再重启 DSH；浏览器端刷新页面。如果面板版本与当前 profile 的插件来源不一致，检查来源。
+## 自动重试的边界
 
-## 能做什么
+扩展入口在 [extension/main.mjs](extension/main.mjs)，订阅 `workbench.visibleSessions()` 返回的本机会话（最多 8 个，跳过草稿），通过 `sessions.onDidChangeRows`（协议 `sessions: 1, rows: 4`）维护行投影：
 
-| 场景 | 行为 |
-| --- | --- |
-| 流式输出时查看历史 | DSH Chat 管理滚动和「回到底部」，插件不会替你点按钮。 |
-| 查看运行中的过程 | 只在所在对话贴底时自动展开运行中的思考行和可见过程组，避免把不可见的标题带入视野或抢走输入焦点。 |
-| 长会话卡顿 | 跳过部分离屏过程的渲染、限制过长工具输出的展示高度、滚动时暂缓动画与滤镜。整回合降载可能影响布局测量。 |
-| 临时模型请求失败 | 默认对 HTTP `429`、`502`、`503` 以及部分传输中断、超时或空响应重试。默认让 DSH 原生重试先决，不把拒答、鉴权失败或取消视为网络故障。 |
-| 子代理路由被拒绝 | 保留失败结果和权限判断，补充可操作的恢复提示。不自动重试或替换显式指定的模型。 |
-| 在线子 Agent 换模 | 用 `switch_subagent_model` 只切换在线本地子级的下一请求模型；授权仍由 DSH 的模型选择设置决定。 |
-| 排查本机内存 | 设置页显示渲染和宿主的采样数据；宿主统计区分仍挂载的空闲 Agent 与运行中的 Agent，不打开冷历史。 |
+- 只处理**最新 `turnHeader.state === 'failed'`** 的轮次。
+- 只有该轮没有 `assistantText`、`reasoning`、`toolCall` 进展，且存在 `origin === 'realUser'`、非 `/` 命令、非 `sendGoalCommand` 的用户输入时才重试。
+- 同一轮最多 2 次，延迟 1.2 秒、3.2 秒；发送前重新确认这仍是同一个失败轮次；新轮次/状态变化会取消计划中的重试。
+- 通过 `ctx.sessions.sendToSession({ sessionId, prompt })` 重发原文本，不改变模型、不增加额外提示词。`sendToSession` 被拒绝或抛错后本轮不再重试。
+- **不会**重试已有输出的轮次，避免重复工具调用/重复文本；不会重试中断、完成或非用户发起的轮次。这与 DSH 的 llm/stream 级、按状态码判断的重试并不等价；ZCode 自己的模型重试优先负责瞬时网络/提供商错误。
+- 重试会再次请求模型并消耗额度；插件必须获得 `sessions.write` 才能调用 `sendToSession`。未授权时扩展仍激活，但会记录一次警告并等待授权。
 
-### 冷会话缓存（可选）
+## 渲染 overlay
 
-在 DSH `0.3.0` 中，历史查询默认最多保留 5 份可复用的冷会话准备缓存。要减少这部分驻留内存，可在当前 profile 的 `session-query-sqlite` 条目中**保留其他配置，只增设** `preparedSessionCacheSize: 1`，然后重启。参考 [Web 默认配置示例](session-cache.patch.yml)；不要用它覆盖自定义索引路径、搜索开关或其他配置。插件常规安装不会改写该条目。
+安装器 [scripts/overlay.mjs](scripts/overlay.mjs) 只改 `app.asar` 中 `out/renderer/index.html` 这一项，并同步修正被后移文件的偏移与 SHA-256 完整性字段；不会覆盖其他文件。注入内容来自 [renderer/overlay.css](renderer/overlay.css) 与 [renderer/overlay.js](renderer/overlay.js)，并带有 `zcode-perf-guard:renderer:begin/end` 标记，可逆卸载。
 
-正在使用的历史读引用不会被淘汰。再次打开已淘汰的历史时，DSH 会从持久化记录重新准备，可能稍慢。这不会卸载已经挂载的空闲 Agent，也不会清理后台任务、删除会话或者改动输出文件。限额是缓存份数，不是 RSS 或堆用量保证。
+针对 ZCode 4.2.1 v4 会话 DOM（`data-v4-timeline-message-layer`、`data-v4-turn-unit`、`data-tool-call-id`、`data-reasoning-content`、`data-v4-timeline-scroll`）实现：
 
-### 重试和输出
+- `content-visibility:auto`：工具调用块和 reasoning 内容默认离屏跳过；长会话（≥20 个回合）或 DOM ≥12000 / 堆用量 ≥70% 时，对历史整回合也启用；实时尾部（`data-v4-live-tail`）始终完整渲染。
+- 长输出限高：会话正文的 `pre` 最多 320px 并内部滚动。
+- 滚动降载：滚动 `data-v4-timeline-scroll` 时给 `<html>` 加 `data-zpg-scrolling`，暂停动画/过渡并关闭 `backdrop-filter`，停滚 140ms 后恢复。
+- 自动降级每 5 秒采样一次；偏好存在 `localStorage['zcode-perf-guard:renderer']`，控制台 API：
 
-- 设置页可调整重试次数（`0`–`8`，默认 `2`）和临时错误开关；高堆压力时插件不再追加重试。重试会再次请求当前模型，可能增加等待时间与用量。部分网关错误或传输中断发生在流式输出中时，已显示的半截内容可能保留。
-- 长度截断通常无法靠重试解决。反复截断时检查模型的输出上限；不想在已输出后重试，可以关闭「截断 / 传输中断重试」。
-- **输出清理**只处理正文中带 `<thinking>`、`<thought>` 或 `<reasoning>` 标签的内容。默认保留为可折叠的思考块；也可丢弃这部分新输出，或关闭处理以原样保留。它不重写已有历史。
+  ```js
+  window.__zcodePerfGuard.prefs
+  window.__zcodePerfGuard.set({ cv: true, clamp: true, scrollGovernor: true, autoDegrade: true, aggressiveTurns: false, motion: true })
+  ```
 
-### 模型目录
+  `aggressiveTurns: true` 强制整回合离屏跳过；`motion: false` 关闭正文的过渡/动画。若出现滚动跳动或布局测量异常，先关闭 `cv` 或 `aggressiveTurns`。
 
-在已启用 DSH 原生 `list_subagent_models` 的会话里，用 `{}` 一次查询。结果的 **Host model catalog** 按提供方列出已注册适配器公布的模型 ID，不要求已创建子代理；未注册的提供方和未公布的模型不在目录范围内。某个提供方读取失败会单独标出，不会挡住其他提供方。查询不发起模型生成或委派。
+overlay 修改的是 ZCode 安装文件，不是官方扩展点：ZCode 升级后需重新运行安装器；版本不是 4.2.1 时安装器默认拒绝（确认结构兼容后可用 `--force`）。脚本先写入临时文件并能在写回前验证重建结果；写入失败通常是因为 ZCode 尚在运行，完全退出后重试。官方插件 API 的正式方案仍需 ZCode 提供主渲染器样式和 LLM 请求钩子。
 
-**Authorized explicit child routes** 单独显示当前授权规则；DSH 0.3.0 从 Host 的 `subagent-model-selection-settings` 实时读取名单，未启用名单时只允许显式选择父代理当前的路由。目录可见不代表可以委派，指定非空 `provider` 或 `model` 仍走 DSH 原生校验。使用默认子代理时，请省略 `provider`、`model` 和 `reasoning_effort`，不要传空字符串。
-
-### 子 Agent 换模
-
-1. 在 DSH 打开 **插件 → 子智能体 → 模型选择**，启用后勾选要授权的 `provider` / `model` 组合并保存。
-2. **新建主会话或回到已有会话**。DSH 0.3.0 从 Host 实时读取授权名单，修改或关闭开关会立即影响后续的换模，不必新建主会话。
-3. 用 `list_subagent_models({})` 查看 **Authorized explicit child routes**，从授权项取精确 ID。主会话当前模型保持不变。
-
-给在线子级换模：
-
-```text
-switch_subagent_model({ agent: "reviewer", provider: "provider-b", model: "model-c" })
-```
-
-换模时，父 Agent 可把 `list_agents` 中在线直属子级的完整名称填入 `agent`；子 Agent 省略 `agent` 即切换自己。选择须同时被调用者与目标会话授权。省略 `reasoning_effort` 使用新模型的默认档位。选择记录在目标子会话，**从下一次尚未开始准备的模型请求生效**，不重启当前请求，不唤醒已结束的子 Agent，也不修改全局默认模型。该工具只在支持原生模型发现的 Agent 预设中可用；DSH 0.3.0 按 Agent 提供工具，当原生 `list_subagent_models` 对该 Agent 不可见时，`switch_subagent_model` 也不会出现。
-
-DSH 原生 `subagent` / `subagent_fork` 委派及其会话授权保持不变；插件不提供额外的委派入口，也不修改原生授权。DSH 的标准及 PTC 预设默认只让 `subagent` 在启动时选模型；`subagent_fork` 如需第一轮就指定模型，应在对应原生工具的配置里启用 `modelSelection: true`，并保留其他配置。跨提供方换模时，新提供方会收到目标会话仍在上下文中的历史；fork 子会话可能包含从主会话继承的历史。只授权可信提供方。
-
-取消勾选某个路由后，后续换模不能再选择该路由；已经记录的模型选择和已开始的请求不撤回。需要时主动换回其他已授权模型。
-
-## 隐私与兼容性
-
-- 不采集遥测，不向第三方上传会话。重试仍通过 DSH 调用已配置的模型服务。宿主日志和最近错误摘要可能含模型名称或上游错误片段，分享排障信息前先检查内容。
-- 诊断和偏好接口仅接受 DSH 认证的 owner，并要求 `x-dsh-plugin: perf-guard` 请求头。请求头不是登录凭证。静态图片声明为匿名路由，不需要认证。
-- 浏览器偏好存于当前站点的 `localStorage`；重试及输出清理偏好保存在 DSH 数据目录的 `perf-guard.retry.json`。禁用或移除 Bundle 不会删除会话，也不会复原自行设置的冷缓存参数。
-- 版本门槛为 DSH `0.3.0-rc.3`（Node `^24.22.3 || >=26.13.1`），已核对 Windows Desktop 的 `0.3.0-rc.3`。滚动和宿主能力按运行时探测；子代理工具通过 DSH 0.3.0 的 `ctx.tools.include` 按 Agent 提供。DSH 原生 Chat 在距离底部约 25 像素内仍可能保持跟随，这是 DSH 的判定。
-
-<details>
-<summary>诊断接口与本地开发</summary>
-
-| 路径 | 用途 |
-| --- | --- |
-| `GET /api/perf-guard/health` | 查看已加载的插件版本 |
-| `GET /api/perf-guard/stats` | 查看进程内存、驻留 Agent 数、会话日志大小和近期错误摘要 |
-| `GET/POST /api/perf-guard/retry` | 查看或更新插件的重试和输出清理偏好 |
+## 开发与验证
 
 ```sh
 npm run check
 npm test
-npm pack --dry-run
+node scripts/overlay.mjs status
 ```
 
-</details>
+测试覆盖自动重试候选判定、manifest 的扩展入口/授权/协议声明，以及在合成 ASAR 上安装/卸载 overlay、拒绝非 4.2.1 的渲染器结构。用本机 ZCode CLI 验证插件清单：
 
-## 反馈与许可
+```powershell
+node "D:\Zcde\ZCode\resources\glm\zcode.cjs" plugins validate "C:\Users\Administrator\.dsh\profiles\desktop\plugins\dsh-perf-guard"
+```
 
-通过 [GitHub Issues](https://github.com/TaoLe-si/dsh-perf-guard/issues) 提交问题。请注明 DSH 与插件版本、Desktop 或 Web、触发步骤，以及去除敏感信息后的必要日志。[更新记录](CHANGELOG.md) · [MIT License](LICENSE)
+## 隐私与许可
+
+overlay 与扩展均无网络访问；只读本地会话投影用于检测失败轮次，重试会通过 ZCode 的会话接口再次请求模型。扩展持有 `sessions.write` 时可以给本机任意会话发消息；只启用可信插件。
+
+[MIT License](LICENSE)。原 DSH 版在 `dsh` 分支。

@@ -1,0 +1,18 @@
+{
+  "name": "zcode-perf-guard-marketplace",
+  "description": "ZCode 性能守卫（非官方 overlay）的自托管市场目录。",
+  "plugins": [
+    {
+      "name": "zcode-perf-guard",
+      "source": "./",
+      "description": "ZCode 性能守卫：失败轮次有上限的自动重试（需 sessions.write 授权）+ 主聊天渲染降载 overlay。",
+      "version": "0.1.0",
+      "category": "developer-tools",
+      "tags": [
+        "performance",
+        "retry"
+      ],
+      "strict": true
+    }
+  ]
+}
