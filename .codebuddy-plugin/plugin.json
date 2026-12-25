@@ -24,5 +24,25 @@
     "format": "module",
     "apiVersion": 1
   },
+  "userConfig": {
+    "maxRetries": {
+      "type": "number",
+      "title": "主聊天自动重试次数",
+      "description": "单次用户提问因瞬时错误失败后，插件自动重新提交原提问的次数（0 表示关闭，最大 10）。",
+      "default": 2
+    },
+    "retryDelayMs": {
+      "type": "number",
+      "title": "首次重试延迟（毫秒）",
+      "description": "首次自动重试前等待的毫秒数（100–10000）。默认 800。",
+      "default": 800
+    },
+    "backoffFactor": {
+      "type": "number",
+      "title": "重试退避倍数",
+      "description": "每次重试的延迟按此倍数增长（1–4）。默认 2，即 800ms、1600ms、3200ms……",
+      "default": 2
+    }
+  },
   "skills": "skills"
 }
