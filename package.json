@@ -1,6 +1,6 @@
 {
   "name": "dsh-perf-guard",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "DSH 长会话优化插件：原生滚动兼容、模型目录、有限重试与可选冷会话缓存配置。",
   "type": "module",
   "main": "index.js",
@@ -53,8 +53,8 @@
     "check": "node --check index.js && node --check agent-tools.js && node --check model-catalog.js && node --check subagent-model.js && node --check subagent-policy.js && node --check subagent-delegate.js && node --check client.js"
   },
   "engines": {
-    "node": ">=24.22.3",
-    "dsh": "^0.3.0-rc.1"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.3"
   },
   "dsh": {
     "displayName": "性能守卫",

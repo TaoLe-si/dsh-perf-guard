@@ -82,7 +82,7 @@ switch_subagent_model({ agent: "reviewer", provider: "provider-b", model: "model
 - 不采集遥测，不向第三方上传会话。重试仍通过 DSH 调用已配置的模型服务。宿主日志和最近错误摘要可能含模型名称或上游错误片段，分享排障信息前先检查内容。
 - 诊断和设置接口仅接受 DSH 认证的 owner，并要求 `x-dsh-plugin: perf-guard` 请求头。请求头不是登录凭证；设置写入还要求连接来自可应答页面（`interactions=answer`）的 owner。静态图片声明为匿名路由，不需要认证。
 - 浏览器偏好存于当前站点的 `localStorage`；重试及输出清理偏好保存在 DSH 数据目录的 `perf-guard.retry.json`。禁用或移除 Bundle 不会删除会话，也不会复原自行设置的冷缓存参数。
-- 版本门槛为 DSH `0.3.0-rc.1`（Node `24.22.3`），已核对 Windows Desktop 的 `0.3.0-rc.1`。滚动和宿主能力按运行时探测；子代理工具通过 DSH 0.3.0 的 `ctx.tools.include` 按 Agent 提供。新版原生 Chat 在距离底部约 25 像素内仍可能保持跟随，这是 DSH 的判定。
+- 版本门槛为 DSH `0.3.0-rc.3`（Node `^24.22.3 || >=26.13.1`），已核对 Windows Desktop 的 `0.3.0-rc.3`。滚动和宿主能力按运行时探测；子代理工具通过 DSH 0.3.0 的 `ctx.tools.include` 按 Agent 提供。新版原生 Chat 在距离底部约 25 像素内仍可能保持跟随，这是 DSH 的判定。
 
 <details>
 <summary>诊断接口与本地开发</summary>

@@ -32,7 +32,7 @@ import { existingSubagentPolicy, subagentPolicyConfig } from './subagent-policy.
 export const inject = ['webServer']
 export const Config = subagentPolicyConfig
 
-const VERSION = '1.12.0'
+const VERSION = '1.12.1'
 const ROUTE_PREFIX = '/api/perf-guard'
 const SESSION_SCAN_TTL_MS = 60 * 1000
 const MONITOR_INTERVAL_MS = 30 * 1000
