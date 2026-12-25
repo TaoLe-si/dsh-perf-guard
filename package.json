@@ -1,7 +1,7 @@
 {
-  "name": "zcode-perf-guard",
+  "name": "workbuddy-perf-guard",
   "version": "0.1.0",
-  "description": "ZCode 性能守卫（非官方 overlay）：失败轮次有上限的自动重试 + 主聊天渲染降载。",
+  "description": "WorkBuddy 性能守卫：主聊天渲染性能客户端插件 + Mod 模型调用自动重试。",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -10,7 +10,7 @@
     "type": "git",
     "url": "git+https://github.com/TaoLe-si/dsh-perf-guard.git"
   },
-  "homepage": "https://github.com/TaoLe-si/dsh-perf-guard/tree/zcode",
+  "homepage": "https://github.com/TaoLe-si/dsh-perf-guard/tree/workbuddy",
   "bugs": {
     "url": "https://github.com/TaoLe-si/dsh-perf-guard/issues"
   },
@@ -18,7 +18,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "check": "node --check extension/main.mjs && node --check renderer/overlay.js && node --check scripts/overlay.mjs",
-    "test": "node --test test/extension.test.mjs test/overlay.test.mjs"
+    "check": "node --check client/index.js && node --check hooks/index.js",
+    "test": "node --test test/client.test.mjs test/mod.test.mjs"
   }
 }

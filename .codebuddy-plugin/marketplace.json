@@ -1,0 +1,17 @@
+{
+  "name": "workbuddy-perf-guard-marketplace",
+  "description": "WorkBuddy 性能守卫的自托管市场目录。",
+  "owner": {
+    "name": "TaoLe-si"
+  },
+  "plugins": [
+    {
+      "name": "workbuddy-perf-guard",
+      "description": "WorkBuddy 性能守卫：渲染降载客户端插件 + Mod 自动重试。",
+      "description_en": "Perf Guard for WorkBuddy: renderer performance client plugin and bounded Mod model-call retry.",
+      "version": "0.1.0",
+      "source": "./",
+      "category": "developer-tools"
+    }
+  ]
+}

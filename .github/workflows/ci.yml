@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [zcode]
+    branches: [workbuddy]
   pull_request:
 
 jobs:

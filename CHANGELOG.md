@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.1.0 — ZCode 移植（overlay）
+## 0.1.0 — WorkBuddy 移植
 
-- 从 `dsh` 分支的 `dsh-perf-guard` 1.13.0 新建 `zcode` 分支，只移植**自动重试**和**渲染性能**两部分。
-- 自动重试：ZCode 扩展宿主入口监听可见会话的失败轮次；仅在没有 assistant/reasoning/tool 进展、原始输入是真实用户普通文本时，通过 `sessions.sendToSession` 重发，每轮最多 2 次（1.2s / 3.2s）。需要 `sessions.write` 授权。
-- 渲染性能：非官方 overlay 修改本机 ZCode 4.2.1 的 `app.asar` 中 `out/renderer/index.html`，注入 CSS/JS：离屏块 `content-visibility`、长会话整回合跳过、工具/代码块限高、滚动期间暂停动画/过渡/滤镜、自动降级、可选关闭动效。安装器支持 `status` / `install` / `uninstall`，并更新文件名偏移与完整性哈希。
-- 官方 ZCode 插件 API 没有 LLM 流钩子或主聊天 DOM/CSS 注入；这里按用户选择采用 overlay 路线，因此需要先完全退出 ZCode 再运行安装脚本。ZCode 升级后 overlay 会丢失，需要重新运行。
-- 诊断面板、子代理模型目录/换模、输出清理等非本次要求的 DSH 功能不包含在此分支。
+- 从 `zcode` 分支新建 `workbuddy` 分支，按 WorkBuddy 插件结构重新组织。
+- 客户端插件：`client/index.js` 通过 WorkBuddy 客户端插件入口注入渲染性能 CSS 与运行时（`data-testid="conversation-shell"`、`[data-virtuoso-scroller]`、`[data-message-request-id]`/`[id^="user-message-"]`），无需修改 `app.asar`。
+- Mod：`hooks/hooks.json` 自动加载 `hooks/index.js`，包装 `model.complete` 操作，对瞬时错误最多重试 2 次（800ms / 2000ms）。
+- 清单：`.codebuddy-plugin/plugin.json`（`client.platform=web`、`apiVersion=1`、`format=module`）与 `.codebuddy-plugin/marketplace.json`。
+- 说明：主聊天自动重试由 WorkBuddy 自身负责；官方 Mods 没有主聊天 LLM 请求中间件，本分支的 Mod 重试仅覆盖 `model.complete` 操作。

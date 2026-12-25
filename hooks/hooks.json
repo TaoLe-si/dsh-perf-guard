@@ -1,0 +1,6 @@
+{
+  "description": "workbuddy-perf-guard: bounded retry for transient model.complete failures",
+  "modules": [
+    "./index.js"
+  ]
+}

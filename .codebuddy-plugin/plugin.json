@@ -1,0 +1,28 @@
+{
+  "name": "workbuddy-perf-guard",
+  "version": "0.1.0",
+  "description": "WorkBuddy 性能守卫：主聊天渲染降载 + Mod 模型调用自动重试。",
+  "description_i18n": {
+    "zh-CN": "性能守卫：为 WorkBuddy 主聊天加入离屏跳过、输出限高、滚动降载与自动降级；并为 Mod 的 model.complete 调用提供有上限的自动重试。",
+    "en-US": "Perf Guard for WorkBuddy: renderer performance overlay for the main chat plus bounded automatic retry for model.complete calls."
+  },
+  "author": {
+    "name": "TaoLe-si"
+  },
+  "homepage": "https://github.com/TaoLe-si/dsh-perf-guard/tree/workbuddy",
+  "repository": "https://github.com/TaoLe-si/dsh-perf-guard",
+  "license": "MIT",
+  "keywords": [
+    "workbuddy",
+    "workbuddy-plugin",
+    "performance",
+    "retry"
+  ],
+  "client": {
+    "platform": "web",
+    "entry": "client/index.js",
+    "format": "module",
+    "apiVersion": 1
+  },
+  "skills": "skills"
+}
