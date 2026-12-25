@@ -1,11 +1,12 @@
 import { createAgentToolRegistry, watchAgentTools } from './agent-tools.js'
 import { DISCOVERY_TOOL, authorizedChildRoutes } from './model-catalog.js'
-import { allowsModelRoute } from './subagent-policy.js'
 
 const SWITCH_TOOL = 'switch_subagent_model'
 const ARGUMENT_KEYS = new Set(['agent', 'provider', 'model', 'reasoning_effort'])
 const IDENTITY_KEY = new Set(['subagent'])
 const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0
+const allowsModelRoute = (routes, selection) => Array.isArray(routes)
+  && routes.some(route => route?.provider === selection.provider && route?.model === selection.model)
 
 function selectionFrom(args) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)
@@ -19,8 +20,7 @@ function selectionFrom(args) {
   return { provider, model, ...(reasoning_effort === undefined ? {} : { reasoningEffort: reasoning_effort }) }
 }
 
-function assertRoute(agent, selection, label, extraAllowed) {
-  if (extraAllowed) return
+function assertRoute(agent, selection, label) {
   const routes = authorizedChildRoutes(agent)
   if (routes === null) throw new Error(`Cannot read ${label} session's subagent model authorization.`)
   if (!allowsModelRoute(routes, selection)) {
@@ -56,7 +56,7 @@ function verifyTarget(ctx, caller, target, root) {
 
 const sameSelection = (a, b) => a?.provider === b?.provider && a?.model === b?.model && a?.reasoningEffort === b?.reasoningEffort
 
-export async function switchSubagentModel(ctx, args, exec, liveRoutes = () => []) {
+export async function switchSubagentModel(ctx, args, exec) {
   const selection = selectionFrom(args)
   const { agent: caller, signal } = exec
   signal.throwIfAborted()
@@ -70,9 +70,8 @@ export async function switchSubagentModel(ctx, args, exec, liveRoutes = () => []
   signal.throwIfAborted()
   verifyTarget(ctx, caller, target, root)
   const authorize = () => {
-    const granted = allowsModelRoute(liveRoutes(), selection)
-    assertRoute(caller, selection, 'The calling', granted)
-    if (target !== caller) assertRoute(target, selection, 'The target', granted)
+    assertRoute(caller, selection, 'The calling')
+    if (target !== caller) assertRoute(target, selection, 'The target')
   }
   authorize()
   const model = target.model
@@ -102,7 +101,7 @@ export async function switchSubagentModel(ctx, args, exec, liveRoutes = () => []
   return { agent, ...selection, changed }
 }
 
-export function registerSubagentModelSwitch(ctx, liveRoutes) {
+export function registerSubagentModelSwitch(ctx) {
   if (typeof ctx.tools?.include !== 'function' || typeof ctx.tools?.get !== 'function'
     || typeof ctx.agents?.list !== 'function' || typeof ctx.agents?.get !== 'function'
     || typeof ctx.subagents.rootOf !== 'function' || typeof ctx.subagents.resolveName !== 'function'
@@ -138,7 +137,7 @@ export function registerSubagentModelSwitch(ctx, liveRoutes) {
         `${value.agent}: ${value.provider}/${value.model}${value.reasoningEffort ? ` (${value.reasoningEffort})` : ''}. `
         + (value.changed ? 'Selected for the next step that has not started preparation.' : 'Already selected. No change.') }],
     },
-    execute: (args, exec) => switchSubagentModel(ctx, args, exec, liveRoutes),
+    execute: (args, exec) => switchSubagentModel(ctx, args, exec),
   })
 
   ctx.effect(() => ctx.tools.include(tools))

@@ -106,7 +106,7 @@ async function readCatalog(llm, signal) {
   return groups
 }
 
-function renderCatalog(groups, { source, routes }, grants) {
+function renderCatalog(groups, { source, routes }) {
   let models = 0
   let failures = 0
   const lines = []
@@ -128,15 +128,13 @@ function renderCatalog(groups, { source, routes }, grants) {
   const permitted = routes === null ? ['Do not infer delegation permissions from the host catalog.'] : routes.map(routeLine)
   return [heading, ...(lines.length ? lines : ['(no registered providers)']), '',
     `Authorized explicit child routes (${source}):`, ...(permitted.length ? permitted : ['(none)']),
-    ...(grants.length ? ['', 'Perf Guard live routes (current profile grants):', ...grants.map(routeLine),
-      'Use switch_subagent_model or, when available, delegate_subagent_model for these grants. The native subagent tool validates the current Host setting for every session.'] : []),
     'Catalog membership does not authorize delegation. Native delegation still validates the exact route.',
     ...(models === 0 ? ['No models were returned. Do not repeat this unchanged query.'] : []),
   ].join('\n')
 }
 
 /** Expand only an admitted native directory lookup that does not select a concrete route. */
-export function modelCatalogMiddleware(ctx, liveRoutes = () => []) {
+export function modelCatalogMiddleware(ctx) {
   return async (exec, next) => {
     if (exec.name !== DISCOVERY_TOOL || !exec.agent?.ctx || !unfiltered(exec.arguments)) return next()
     // DSH 0.3.0 captures the exact definition a dispatched call runs.
@@ -162,7 +160,7 @@ export function modelCatalogMiddleware(ctx, liveRoutes = () => []) {
       if (typeof llm?.listProviders !== 'function' || typeof llm.listModels !== 'function') return original
       const catalog = await readCatalog(llm, exec.signal)
       if (exec.signal?.aborted) return original
-      const value = renderCatalog(catalog, childPolicy(exec.agent), liveRoutes())
+      const value = renderCatalog(catalog, childPolicy(exec.agent))
       return { isError: false, value, content: [{ type: 'text', text: value }],
         ...(original.additionalContexts === undefined ? {} : { additionalContexts: original.additionalContexts }) }
     } catch {

@@ -5,7 +5,7 @@
  * 大半径、软阴影、细描边植物线稿。所有素材都是透明底，
  * 由插件通过 /api/perf-guard/assets/<name>.png 提供。
  *
- * 用法：node tools/generate-assets.mjs  （需要 sharp；本机从 asar 提取的依赖里加载）
+ * 用法：npm install --no-save sharp && node tools/generate-assets.mjs
  */
 import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -15,18 +15,14 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const outDir = join(here, '..', 'assets')
 
-/** sharp 可能来自本地安装，也可能来自 DSH 的 app.asar 解包目录。 */
+/** sharp is a development-only dependency for regenerating these PNG files. */
 function loadSharp() {
   const require = createRequire(import.meta.url)
-  const candidates = ['sharp', 'D:/dsh-asar/node_modules/sharp']
-  for (const id of candidates) {
-    try {
-      return require(id)
-    } catch {
-      // 试下一个
-    }
+  try {
+    return require('sharp')
+  } catch {
+    throw new Error('sharp not found; run: npm install --no-save sharp')
   }
-  throw new Error('sharp not found; install it or keep /d/dsh-asar extracted')
 }
 
 const sharp = loadSharp()
@@ -81,24 +77,10 @@ const sprig = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" 
   </g>
 </svg>`
 
-const halo = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#A8C3B4" stop-opacity="0.85"/>
-      <stop offset="0.55" stop-color="#E9D3C6" stop-opacity="0.7"/>
-      <stop offset="1" stop-color="#8AA79A" stop-opacity="0.2"/>
-    </linearGradient>
-    <filter id="blur"><feGaussianBlur stdDeviation="6"/></filter>
-  </defs>
-  <circle cx="256" cy="256" r="176" fill="none" stroke="url(#ring)" stroke-width="26" filter="url(#blur)" stroke-opacity="0.55"/>
-  <circle cx="256" cy="256" r="176" fill="none" stroke="url(#ring)" stroke-width="2.5" stroke-opacity="0.9" stroke-dasharray="3 10" stroke-linecap="round"/>
-</svg>`
-
 await mkdir(outDir, { recursive: true })
 const jobs = [
   ['aurora', aurora, { width: 1600 }],
   ['sprig', sprig, { width: 640 }],
-  ['halo', halo, { width: 512 }],
 ]
 for (const [name, svg, options] of jobs) {
   await writeFile(join(outDir, name + '.svg'), svg, 'utf8')

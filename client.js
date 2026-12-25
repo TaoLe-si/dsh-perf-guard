@@ -872,48 +872,6 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function SubagentPolicySection({ policy, saved }) {
-      const [saving, setSaving] = React.useState(false)
-      const [feedback, setFeedback] = React.useState('')
-      const enabled = policy?.enabled === true
-      const disabled = saving || !policy?.editable || (!enabled && policy.selectedRoutes === 0)
-      const label = '扩展子代理模型授权'
-
-      async function toggle() {
-        if (disabled) return
-        setSaving(true)
-        setFeedback('')
-        try {
-          const response = await fetch(API + '/subagent-policy', {
-            method: 'POST',
-            headers: { 'x-dsh-plugin': 'perf-guard', 'content-type': 'application/json' },
-            body: JSON.stringify({ enabled: !enabled }),
-          })
-          const result = await response.json()
-          if (!response.ok || result.ok !== true || result.enabled !== !enabled) {
-            setFeedback(response.status === 403 ? '只有登录页面的所有者可以修改授权。' : result.error || '未能保存授权。')
-            return
-          }
-          saved(result.enabled)
-          setFeedback(result.enabled ? '已启用扩展授权。' : '已停用扩展授权。')
-        } catch {
-          setFeedback('无法确认保存结果，请重新采样。')
-        } finally {
-          setSaving(false)
-        }
-      }
-
-      const detail = !policy ? '授权状态不可用。' : !policy.editable ? '此配置档的授权配置不可编辑。'
-        : policy.selectedRoutes === 0 ? '「插件 → 子智能体」中没有已启用的授权路由。'
-          : `当前配置档的全部会话 · ${policy.selectedRoutes} 条预选路由`
-      return h('section', { className: 'dsh-pg-group', 'aria-busy': saving },
-        h('div', { className: 'dsh-pg-group-title' }, '子代理模型'),
-        h('div', { className: 'dsh-pg-row' },
-          h('div', { className: 'dsh-pg-row-main' }, h('b', null, label), h('span', null, detail)),
-          h(Switch, { label, on: enabled, disabled, onToggle: toggle })),
-        (saving || feedback) && h('div', { className: 'dsh-pg-desc', role: 'status' }, saving ? '正在保存授权…' : feedback))
-    }
-
     function PerfSection() {
       const [prefs, setPrefs] = React.useState(readPrefs)
       const [stats, setStats] = React.useState(null)
@@ -1016,7 +974,7 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'dsh-pg-head-main' },
               h('div', { className: 'dsh-pg-title' }, '性能守卫'),
-              h('div', { className: 'dsh-pg-desc' }, '长会话性能与模型工具设置'),
+              h('div', { className: 'dsh-pg-desc' }, '长会话性能与本地诊断'),
             ),
             h('span', { className: 'dsh-pg-badge' }, host ? 'v' + host.version : '本地插件'),
           ),
@@ -1039,13 +997,6 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        h(SubagentPolicySection, {
-          policy: host?.subagentPolicy,
-          saved: enabled => setStats(current => current?.host?.subagentPolicy ? {
-            ...current,
-            host: { ...current.host, subagentPolicy: { ...current.host.subagentPolicy, enabled } },
-          } : current),
-        }),
         h(
           'div',
           { className: 'dsh-pg-grid' },

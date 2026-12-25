@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.13.0 — 移除扩展委派与仓库清理
+
+- 移除 `delegate_subagent_model`、扩展子代理模型授权开关、`/api/perf-guard/subagent-policy` 路由与插件 `Config` 配置项；设置页对应的「子代理模型」分组一并移除。DSH 原生 `subagent` / `subagent_fork` 委派不受影响。
+- 保留 `switch_subagent_model`、模型目录补充展示和路由拒绝提示；换模只按 DSH 当前子代理模型选择设置授权，不再读取 Perf Guard 的额外授权名单。
+- 删除一次性的 `tools/` 探针脚本、未被测试引用的 `test/fixture`、未使用的 `halo` 素材和本地旧 tarball；打包清单只包含运行时 PNG 素材。
+- 旧 profile 中的 `applySubagentModelsToExistingSessions` 配置和 `/api/perf-guard/subagent-policy` 调用不再生效，可以删除。
+
 ## 1.12.1 — DSH 0.3.0-rc.3 适配
 
 - 核对 DSH 0.3.0-rc.3 的升级项（v0.3.0-rc.1 的自动电脑操作内置化、v0.3.0-rc.2 的聊天预设工具与电脑操作技能）及实际包接口；工具注册、子代理、会话投影、模型授权与 WebServer 准入接口均未变化，宿主代码无需改动。

@@ -26,13 +26,10 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { DISCOVERY_TOOL, modelCatalogMiddleware } from './model-catalog.js'
 import { registerSubagentModelSwitch } from './subagent-model.js'
-import { registerExistingModelDelegation } from './subagent-delegate.js'
-import { existingSubagentPolicy, subagentPolicyConfig } from './subagent-policy.js'
 
 export const inject = ['webServer']
-export const Config = subagentPolicyConfig
 
-const VERSION = '1.12.1'
+const VERSION = '1.13.0'
 const ROUTE_PREFIX = '/api/perf-guard'
 const SESSION_SCAN_TTL_MS = 60 * 1000
 const MONITOR_INTERVAL_MS = 30 * 1000
@@ -113,7 +110,6 @@ const PERMANENT_STATUSES = new Set(['400', '401', '402', '403', '404', '405', '4
 const ASSET_FILES = new Map([
   ['aurora.png', 'image/png'],
   ['sprig.png', 'image/png'],
-  ['halo.png', 'image/png'],
 ])
 
 function assetPath(name) {
@@ -1349,7 +1345,7 @@ const INVALID_CHILD_FIELDS = new RegExp(
 )
 const INVALID_DISCOVERY_FIELDS = /^(?:invalid arguments: )?`model` requires `provider`$/
 const DELEGATION_HINT = '性能守卫：不要重放被拒绝的参数。使用默认路由时，同时省略 `provider`、`model` 和 `reasoning_effort`。必须指定模型时，只能从 `list_subagent_models({})` 输出的 Authorized explicit child routes 中选，不要从宿主模型目录猜测授权。'
-const ENABLE_CHILD_MODELS_HINT = '请由用户在「插件 → 子智能体 → 模型选择」勾选精确路由并保存；该名单对所有会话实时生效。需要替代委派入口时，可开启「设置 → 性能守卫 → 扩展子代理模型授权」后使用 `delegate_subagent_model`。'
+const ENABLE_CHILD_MODELS_HINT = '请由用户在「插件 → 子智能体 → 模型选择」勾选精确路由并保存；该名单对所有会话实时生效。'
 const DISCOVERY_HINT = '性能守卫：不要重复相同参数。`list_subagent_models({})` 不带筛选条件；指定提供方或模型时须使用 Authorized explicit child routes 中的精确 ID。'
 const NO_ROUTE_HINT = '性能守卫：这次查询未返回可用的子代理模型。不要反复查询同一条件，也不要猜测路由。'
 
@@ -1401,18 +1397,16 @@ async function withSubagentRouteHint(exec, result, next) {
   return decision
 }
 
-export function apply(ctx, config) {
+export function apply(ctx) {
   const disposers = []
   const logger = ctx.logger
-  const subagentPolicy = existingSubagentPolicy(ctx, config)
 
   ctx.inject(['tools'], (child) => {
-    child.on('tools/execute', modelCatalogMiddleware(child, subagentPolicy.routes))
+    child.on('tools/execute', modelCatalogMiddleware(child))
     child.on('tools/post-execute', withSubagentRouteHint)
   })
   ctx.inject(['tools', 'agents', 'subagents'], (child) => {
-    registerSubagentModelSwitch(child, subagentPolicy.routes)
-    if (subagentPolicy.enabled) registerExistingModelDelegation(child, subagentPolicy.routes)
+    registerSubagentModelSwitch(child)
   })
 
   /** 素材路由：浏览器以 <img>/background 请求，不会带自定义头，只做方法与路径校验。 */
@@ -1430,7 +1424,7 @@ export function apply(ctx, config) {
     }
   }
 
-  function guard(methods, handler, { browserWrite = false } = {}) {
+  function guard(methods, handler) {
     return async (req, res, peer) => {
       if (!methods.includes(req.method)) {
         sendJson(res, 405, { ok: false, error: methods.join('/') + ' only' })
@@ -1446,12 +1440,6 @@ export function apply(ctx, config) {
           const status = peer === undefined ? 401 : 403
           sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'forbidden' })
           return
-        }
-        if (browserWrite && req.method === 'POST') {
-          if (peer.interactions !== 'answer') {
-            sendJson(res, 403, { ok: false, error: '请在已登录的 DSH 页面修改授权。' })
-            return
-          }
         }
         await handler(req, res)
       } catch (error) {
@@ -1497,7 +1485,6 @@ export function apply(ctx, config) {
           residentSessions: residentSessionStats(ctx.get('agents')),
           sessions: await collectSessionStats(),
           retry: await loadRetryPrefs(),
-          subagentPolicy: subagentPolicy.status(),
           contract: {
             nativeRetryAvailable: nativeRetry,
             // 新契约：先 await next() 让原生重试表态，再决定是否自行重试。
@@ -1509,36 +1496,6 @@ export function apply(ctx, config) {
           errors: recentErrors.slice(0, 20),
         })
       }),
-    },
-    {
-      kind: 'exact',
-      path: ROUTE_PREFIX + '/subagent-policy',
-      auth: 'required',
-      handler: guard(['GET', 'POST'], async (req, res) => {
-        if (req.method === 'GET') {
-          sendJson(res, 200, { ok: true, ...subagentPolicy.status() })
-          return
-        }
-        let body
-        try { body = await readBody(req) } catch {
-          sendJson(res, 400, { ok: false, error: '授权设置无效。' })
-          return
-        }
-        if (typeof body?.enabled !== 'boolean' || Object.keys(body).length !== 1) {
-          sendJson(res, 400, { ok: false, error: '授权设置只接受布尔开关。' })
-          return
-        }
-        if (body.enabled && subagentPolicy.status().selectedRoutes === 0) {
-          sendJson(res, 409, { ok: false, error: '请先在「插件 → 子智能体」启用模型选择并保存允许的路由。' })
-          return
-        }
-        try { await subagentPolicy.save(body.enabled) } catch {
-          sendJson(res, 409, { ok: false, error: '当前配置无法保存授权开关，扩展授权未更新。' })
-          return
-        }
-        // The config editor reconciles the Host plugin before resolving.
-        sendJson(res, 200, { ok: true, enabled: body.enabled })
-      }, { browserWrite: true }),
     },
     {
       kind: 'exact',

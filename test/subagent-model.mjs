@@ -212,29 +212,6 @@ test('revalidates ownership, cancellation, tool visibility and authorization aft
   }
 })
 
-test('live profile grants allow an existing root and child with no native selection to switch', async () => {
-  const f = fixture()
-  f.policies.set(f.root.session, undefined)
-  f.policies.set(f.child.session, undefined)
-  const exec = { agent: f.root, signal: new AbortController().signal }
-  const result = await switchSubagentModel(f.ctx, changes, exec, () => [alternate])
-  assert.deepEqual(result, { agent: 'child', ...alternate, changed: true })
-  assert.equal(f.policies.get(f.child.session), undefined)
-  assert.equal(f.policies.get(f.root.session), undefined)
-  assert.equal(f.root.model.current().model, baseRoute.model)
-  await assert.rejects(switchSubagentModel(f.ctx, { ...changes, agent: f.stranger.id }, exec, () => [alternate]), /live local subagent/)
-})
-
-test('revoking a live grant during model validation prevents the write', async () => {
-  const f = fixture()
-  f.policies.set(f.root.session, undefined)
-  f.policies.set(f.child.session, undefined)
-  let grants = [alternate]
-  f.services.llm.resolveCallConfig = async () => { grants = [] }
-  await assert.rejects(switchSubagentModel(f.ctx, changes, { agent: f.root, signal: new AbortController().signal }, () => grants), /not authorized/)
-  assert.deepEqual(f.writes, [])
-})
-
 test('a stale overlapping switch does not overwrite a more recent selection', async () => {
   const f = fixture()
   const entered = deferred()
@@ -274,7 +251,7 @@ test('plugin registers the switch through ctx.tools.include and hides it without
     const definition = registry.getAll().find(tool => tool.name === 'switch_subagent_model')
     assert.equal(definition.host, 'independent')
     assert.equal(registry.get('switch_subagent_model', f.root), definition)
-    assert.equal(f.included.some(candidate => candidate.getAll().some(tool => tool.name === 'delegate_subagent_model')), false)
+    assert.equal(f.included.length, 1, 'only the switch tool registry is included')
     const later = f.agent('later')
     f.emit('agent/created', { agent: later })
     assert.equal(registry.get('switch_subagent_model', later), definition)

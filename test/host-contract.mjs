@@ -450,7 +450,8 @@ test('subagent route denial gets recovery instructions without changing the erro
     assert.equal(decision.content[0], result.content[0])
     assert.match(decision.content[1].text, /`provider`、`model` 和 `reasoning_effort`/)
     assert.match(decision.content[1].text, /list_subagent_models/)
-    assert.match(decision.content[1].text, /插件 → 子智能体 → 模型选择.*所有会话实时生效.*扩展子代理模型授权/)
+    assert.match(decision.content[1].text, /插件 → 子智能体 → 模型选择.*所有会话实时生效/)
+    assert.doesNotMatch(decision.content[1].text, /delegate_subagent_model|扩展子代理模型授权/)
     assert.deepEqual(result.error, { message: routeError })
     assert.equal(result.content.length, 1)
     assert.deepEqual(args, { provider: 'deepseek', model: 'gpt-6.2-sol' })
@@ -536,7 +537,7 @@ test('resident session stats count idle agents without materializing history', (
   })
 })
 
-test('routes use the admitted WebServer owner peer; writes require a page-capable owner', async () => {
+test('routes use the admitted WebServer owner peer; assets stay anonymous', async () => {
   const routes = new Map()
   const stops = []
   apply({
@@ -557,10 +558,10 @@ test('routes use the admitted WebServer owner peer; writes require a page-capabl
     }, peer)
     return { status, body }
   }
-  const pageOwner = { id: 'page', principal: { kind: 'owner' }, interactions: 'answer' }
-  const apiOwner = { id: 'api', principal: { kind: 'owner' }, interactions: 'none' }
+  const owner = { id: 'owner', principal: { kind: 'owner' }, interactions: 'answer' }
   const viewer = { id: 'viewer', principal: { kind: 'viewer' }, interactions: 'answer' }
   try {
+    assert.equal(routes.has('/api/perf-guard/subagent-policy'), false)
     for (const route of routes.values()) {
       if (route.path.includes('/assets/')) {
         assert.equal(route.auth, 'anonymous')
@@ -570,10 +571,8 @@ test('routes use the admitted WebServer owner peer; writes require a page-capabl
     }
     assert.equal((await request('health')).status, 401)
     assert.equal((await request('health', 'GET', { peer: viewer })).status, 403)
-    assert.equal((await request('health', 'GET', { peer: pageOwner, headers: {} })).status, 403)
-    assert.equal((await request('health', 'GET', { peer: pageOwner })).status, 200)
-    assert.equal((await request('health', 'GET', { peer: apiOwner })).status, 200)
-    assert.equal((await request('subagent-policy', 'POST', { peer: apiOwner })).status, 403)
+    assert.equal((await request('health', 'GET', { peer: owner, headers: {} })).status, 403)
+    assert.equal((await request('health', 'GET', { peer: owner })).status, 200)
   } finally {
     for (const stop of stops) stop()
   }
