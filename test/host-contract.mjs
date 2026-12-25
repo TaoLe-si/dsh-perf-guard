@@ -6,7 +6,6 @@ const {
   statusOf,
   normalizePrefs,
   isTransportFailure,
-  hasNativeRetryContract,
   isNativeOwned,
   backoffMsFromPolicy,
   decideRequestError,
@@ -39,12 +38,12 @@ function makeHooks(prefs, overrides = {}) {
   return hooks
 }
 
-/** 老契约载荷：没有 retryPolicy 键。provider/turn/step 决定计数键 p:3:4。 */
-function legacyPayload(failure, extra = {}) {
-  return { provider: 'p', turn: 3, step: 4, failure, ...extra }
+/** 当前 DSH 的载荷：带 retryPolicy；默认策略不接管任何 code。provider/turn/step 决定计数键 p:3:4。 */
+function payload(failure, extra = {}) {
+  return { provider: 'p', turn: 3, step: 4, failure, retryPolicy: { mode: 'normal' }, ...extra }
 }
 
-/** 新契约的 provider 策略：normal + 只接管 TRANSPORT，退避参数取固定值。 */
+/** provider 策略：normal + 只接管 TRANSPORT，退避参数取固定值。 */
 function nativePolicy(overrides = {}) {
   return {
     mode: 'normal',
@@ -58,31 +57,7 @@ function nativePolicy(overrides = {}) {
 const markFallback = () => (attempt) => 9000 + attempt
 
 /* ------------------------------------------------------------------ */
-/*  A. hasNativeRetryContract：按「键存在」探测新契约                    */
-/* ------------------------------------------------------------------ */
-
-test('hasNativeRetryContract：空对象 / undefined / null 都判为老契约', () => {
-  assert.equal(hasNativeRetryContract({}), false, '空对象里没有 retryPolicy 键，应判为老契约')
-  assert.equal(hasNativeRetryContract(undefined), false, 'undefined 载荷应判为老契约，不能抛错')
-  assert.equal(hasNativeRetryContract(null), false, 'null 载荷应判为老契约，不能抛错')
-})
-
-test('hasNativeRetryContract：retryPolicy 键存在即新契约（哪怕值是 undefined）', () => {
-  assert.equal(
-    hasNativeRetryContract({ retryPolicy: undefined }),
-    true,
-    '新版默认策略的值可能就是 undefined，只要键存在就必须认成新契约',
-  )
-  assert.equal(hasNativeRetryContract({ retryPolicy: { mode: 'normal' } }), true, '显式 normal 策略应判为新契约')
-  assert.equal(
-    hasNativeRetryContract(Object.create({ retryPolicy: { mode: 'normal' } })),
-    false,
-    '只有自有属性才算载荷字段，原型链上的 retryPolicy 不应算数',
-  )
-})
-
-/* ------------------------------------------------------------------ */
-/*  B. isNativeOwned：原生重试是否接管该 code                           */
+/*  A. isNativeOwned：原生重试是否接管该 code                           */
 /* ------------------------------------------------------------------ */
 
 test('isNativeOwned：mode=always 时任意 code 都交给原生', () => {
@@ -100,14 +75,14 @@ test('isNativeOwned：mode=normal 只接管 retryableCodes 里列出的 code', (
 })
 
 test('isNativeOwned：策略缺失或非法时一律不接管', () => {
-  assert.equal(isNativeOwned(undefined, 'TRANSPORT'), false, '老契约没有 policy，不能让位给不存在的原生')
+  assert.equal(isNativeOwned(undefined, 'TRANSPORT'), false, 'policy 缺失时不能让位给不存在的原生')
   assert.equal(isNativeOwned(null, 'TRANSPORT'), false, 'policy 为 null 时不接管')
   assert.equal(isNativeOwned({ mode: 'weird' }, 'TRANSPORT'), false, '未知 mode 时不接管')
   assert.equal(isNativeOwned('normal', 'TRANSPORT'), false, 'policy 不是对象时不接管')
 })
 
 /* ------------------------------------------------------------------ */
-/*  C. backoffMsFromPolicy：按 provider 策略算退避                      */
+/*  B. backoffMsFromPolicy：按 provider 策略算退避                      */
 /*                                                                     */
 /*  注：矩阵里写「jitterRatio:1 → [0.5*exp, 1.5*exp]」，与实现不符。      */
 /*  实现是 factor = 1 - jitter + 2*jitter*rand（满幅抖动）：             */
@@ -179,7 +154,7 @@ test('backoffMsFromPolicy：jitterRatio=0.5 时落在 [0.5*exp, 1.5*exp]', () =>
 })
 
 /* ------------------------------------------------------------------ */
-/*  D. statusOf / isTransportFailure：归一化 code                       */
+/*  C. statusOf / isTransportFailure：归一化 code                       */
 /* ------------------------------------------------------------------ */
 
 test('statusOf：归一化 code 映射到等价 HTTP 状态码', () => {
@@ -198,18 +173,18 @@ test('isTransportFailure：归一化 code 的传输 / 空响应判定', () => {
 })
 
 /* ------------------------------------------------------------------ */
-/*  E. decideRequestError：新旧契约的恢复决策（最关键的一组）             */
+/*  D. decideRequestError：原生重试与插件兜底的恢复决策                   */
 /* ------------------------------------------------------------------ */
 
 test('decideRequestError：下游返回 retry 时必须原样透传（即使本插件开关全关）', async () => {
   const ctx = makeCtx()
-  // 本插件这一侧的开关全关：老逻辑会直接返回 undefined，正好检验「不吞下游决定」。
+  // 本插件这一侧的开关全关，正好检验「不吞下游决定」。
   const hooks = makeHooks(normalizePrefs({ retryTransport: false, maxRetries: 0 }))
   let calls = 0
   const downstream = { kind: 'retry' }
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }),
+    payload({ code: 'TRANSPORT', message: 'upstream closed' }),
     async () => {
       calls += 1
       return downstream
@@ -221,29 +196,29 @@ test('decideRequestError：下游返回 retry 时必须原样透传（即使本�
   assert.equal(hooks.attempts.size, 0, '透传下游结论时不应消耗本插件的重试额度')
 })
 
-test('decideRequestError：老契约（载荷无 retryPolicy）+ 传输中断 → 本插件重试并记账', async () => {
+test('decideRequestError：原生不接管该 code + 传输中断 → 本插件重试并记账', async () => {
   const ctx = makeCtx()
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 2 }))
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }),
+    payload({ code: 'TRANSPORT', message: 'upstream closed' }),
     async () => undefined,
     hooks,
   )
-  assert.deepEqual(decision, { kind: 'retry' }, '旧版宿主没有下游，传输中断只能由本插件重试')
+  assert.deepEqual(decision, { kind: 'retry' }, '原生未接管的传输中断由本插件兜底重试')
   assert.equal(hooks.attempts.size, 1, '一次重试决策应落一条计数')
   assert.equal(hooks.attempts.get('p:3:4'), 1, '计数键是 provider:turn:step，值为已重试次数')
   assert.equal(hooks.delays.length, 1, '应等待一次退避后才要求重试')
   assert.ok(hooks.delays[0] > 0, `默认退避应为正数，实测 ${hooks.delays[0]}`)
 })
 
-test('decideRequestError：老契约 + 401 鉴权失败 → 不重试', async () => {
+test('decideRequestError：401 鉴权失败 → 不重试', async () => {
   const ctx = makeCtx()
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 2 }))
   let calls = 0
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'AUTH', message: '401 unauthorized' }),
+    payload({ code: 'AUTH', message: '401 unauthorized' }),
     async () => {
       calls += 1
       return undefined
@@ -256,12 +231,12 @@ test('decideRequestError：老契约 + 401 鉴权失败 → 不重试', async ()
   assert.equal(hooks.attempts.size, 0, '不重试就不该记账')
 })
 
-test('decideRequestError：新契约 + 原生接管该 code 且下游未表态 → 让位原生', async () => {
+test('decideRequestError：原生接管该 code 且下游未表态 → 让位原生', async () => {
   const ctx = makeCtx()
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 2 }))
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'Connection error.' }, { retryPolicy: nativePolicy() }),
+    payload({ code: 'TRANSPORT', message: 'Connection error.' }, { retryPolicy: nativePolicy() }),
     async () => undefined,
     hooks,
   )
@@ -270,12 +245,12 @@ test('decideRequestError：新契约 + 原生接管该 code 且下游未表态 �
   assert.deepEqual(hooks.delays, [], '让位时不应等待退避')
 })
 
-test('decideRequestError：新契约但原生不接管该 code → 本插件兜底重试（退避取策略值）', async () => {
+test('decideRequestError：原生不接管该 code → 本插件兜底重试（退避取策略值）', async () => {
   const ctx = makeCtx()
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 2 }))
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'WEIRD_CODE', message: '上游输出中断，请重试' }, { retryPolicy: nativePolicy() }),
+    payload({ code: 'WEIRD_CODE', message: '上游输出中断，请重试' }, { retryPolicy: nativePolicy() }),
     async () => undefined,
     hooks,
   )
@@ -289,7 +264,7 @@ test('decideRequestError：respectNativePolicy=false 时即便原生接管也继
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 2, respectNativePolicy: false }))
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'Connection error.' }, { retryPolicy: nativePolicy() }),
+    payload({ code: 'TRANSPORT', message: 'Connection error.' }, { retryPolicy: nativePolicy() }),
     async () => undefined,
     hooks,
   )
@@ -302,7 +277,7 @@ test('decideRequestError：maxRetries=0 表示一次也不加码', async () => {
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 0 }))
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }),
+    payload({ code: 'TRANSPORT', message: 'upstream closed' }),
     async () => undefined,
     hooks,
   )
@@ -313,11 +288,11 @@ test('decideRequestError：maxRetries=0 表示一次也不加码', async () => {
 test('decideRequestError：maxRetries=-1 仍受安全上限封顶（不再无限重试）', async () => {
   const ctx = makeCtx()
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: -1 }))
-  // 已经远超安全上限：必须停下。旧行为在这里会继续重试（1.5.0 之前正是它把堆内存吃满）。
+  // 已经远超安全上限：必须停下，避免持续重试耗尽堆内存。
   hooks.attempts.set('p:3:4', __internals.SAFETY_MAX_ATTEMPTS + 10)
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }),
+    payload({ code: 'TRANSPORT', message: 'upstream closed' }),
     async () => undefined,
     hooks,
   )
@@ -328,7 +303,7 @@ test('decideRequestError：maxRetries=-1 仍受安全上限封顶（不再无限
   fresh.attempts.set('p:3:4', 0)
   const retried = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }),
+    payload({ code: 'TRANSPORT', message: 'upstream closed' }),
     async () => undefined,
     fresh,
   )
@@ -342,7 +317,7 @@ test('decideRequestError：下游 next() 抛错不冒泡，仍按本插件策略
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 2 }))
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }),
+    payload({ code: 'TRANSPORT', message: 'upstream closed' }),
     async () => {
       throw new Error('downstream exploded')
     },
@@ -359,7 +334,7 @@ test('decideRequestError：signal 已中止时不要求重试', async () => {
   const hooks = makeHooks(normalizePrefs({ retryTransport: true, maxRetries: 2 }))
   const decision = await decideRequestError(
     ctx,
-    legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }, { signal: { aborted: true } }),
+    payload({ code: 'TRANSPORT', message: 'upstream closed' }, { signal: { aborted: true } }),
     async () => undefined,
     hooks,
   )
@@ -369,7 +344,7 @@ test('decideRequestError：signal 已中止时不要求重试', async () => {
 })
 
 /* ------------------------------------------------------------------ */
-/*  F. waterfall 组合仿真（cordis 语义：只返回最外层 listener 的返回值）  */
+/*  E. waterfall 组合仿真（cordis 语义：只返回最外层 listener 的返回值）  */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -401,7 +376,7 @@ test('waterfall 组合：本插件在外层时，把内层（原生）的 retry 
   const fakeNativeListener = async () => ({ kind: 'retry' })
   // 注册顺序 = 链顺序：「外层」在前，「内层」在后。
   const dispatch = waterfall([pluginListener, fakeNativeListener], () => Promise.resolve(undefined))
-  const decision = await dispatch(legacyPayload({ code: 'TRANSPORT', message: 'Connection error.' }))
+  const decision = await dispatch(payload({ code: 'TRANSPORT', message: 'Connection error.' }))
   assert.deepEqual(decision, { kind: 'retry' }, '外层 listener 的返回值就是宿主拿到的动作：没透传 = 原生重试失效')
   assert.equal(hooks.attempts.size, 0, '透传时本插件不应消耗额度')
 })
@@ -416,7 +391,7 @@ test('waterfall 组合：本插件在内层时，外层调用 next() 会拿到�
     return innerDecision
   }
   const dispatch = waterfall([outerListener, pluginListener], () => Promise.resolve(undefined))
-  const decision = await dispatch(legacyPayload({ code: 'TRANSPORT', message: 'upstream closed' }))
+  const decision = await dispatch(payload({ code: 'TRANSPORT', message: 'upstream closed' }))
   assert.deepEqual(innerDecision, { kind: 'retry' }, '外层 next() 的返回值应是内层（本插件）的决定')
   assert.deepEqual(decision, { kind: 'retry' }, '外层原样透传后宿主才拿得到 retry')
   assert.equal(hooks.attempts.size, 1, '本插件确实做出了一次重试决策')
@@ -517,7 +492,7 @@ test('CONTENT_REFUSED is never treated as a plugin transport or gateway retry', 
   const hooks = makeHooks(prefs)
   assert.equal(isTransportFailure(refusal), false)
   assert.equal(__internals.shouldRetry({ prefs, info: { ...refusal, status: 502, kind: 'http' }, emitted: false, attemptNumber: 1 }), false)
-  assert.equal(await decideRequestError(makeCtx(), legacyPayload(refusal), async () => undefined, hooks), undefined)
+  assert.equal(await decideRequestError(makeCtx(), payload(refusal), async () => undefined, hooks), undefined)
   assert.deepEqual(hooks.delays, [])
 })
 

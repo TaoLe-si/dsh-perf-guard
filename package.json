@@ -48,7 +48,7 @@
     "url": "https://github.com/TaoLe-si/dsh-perf-guard/issues"
   },
   "scripts": {
-    "test": "node --test test/host-smoke.mjs test/host-contract.mjs test/model-catalog.mjs test/subagent-model.mjs test/follow-sim.mjs test/hover-intent.mjs && node test/client-smoke.mjs",
+    "test": "node --test test/host-smoke.mjs test/host-contract.mjs test/model-catalog.mjs test/subagent-model.mjs test/auto-reveal.mjs test/hover-intent.mjs && node test/client-smoke.mjs",
     "check": "node --check index.js && node --check agent-tools.js && node --check model-catalog.js && node --check subagent-model.js && node --check client.js"
   },
   "engines": {

@@ -6,6 +6,9 @@
 - 保留 `switch_subagent_model`、模型目录补充展示和路由拒绝提示；换模只按 DSH 当前子代理模型选择设置授权，不再读取 Perf Guard 的额外授权名单。
 - 删除一次性的 `tools/` 探针脚本、未被测试引用的 `test/fixture`、未使用的 `halo` 素材和本地旧 tarball；打包清单只包含运行时 PNG 素材。
 - 旧 profile 中的 `applySubagentModelsToExistingSessions` 配置和 `/api/perf-guard/subagent-policy` 调用不再生效，可以删除。
+- 移除 DSH 0.2.x 的兼容分支：只使用 DSH 0.3.0 的 `finish.reason.kind`、`chunk.text` 和 `retryPolicy` 契约；删除旧 `stopReason` / `delta` 回退、`hasNativeRetryContract` 和旧 `stripThinking` 字段回退。
+- 移除旧版 Chat 的兼容跟随控制器、`followTail` 偏好和旧测试；滚动由 DSH Chat 管理，保留自动展开的 `canAutoReveal` 测试。
+- 更新 README 中的旧版本表述和章节标记，修正 `/stats` 的 `thinking.mode` 字段。
 
 ## 1.12.1 — DSH 0.3.0-rc.3 适配
 

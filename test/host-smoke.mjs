@@ -17,7 +17,7 @@ const {
 
 /*
  * 每个测试文件用独立的 DSH_HOME，避免读到开发者本机真实的 ~/.dsh/perf-guard.retry.json。
- * 默认给「关掉思维链处理 + 不限重试」，让重试相关用例保持 1.2.x 时的口径；
+ * 默认给「关掉思维链处理 + 不限重试」，让重试相关用例保持固定口径；
  * 思维链用例各自 setPrefs 切换模式。
  */
 const PREFS_DIR = await mkdtemp(join(tmpdir(), 'dsh-pg-test-'))
@@ -66,8 +66,8 @@ test('normalizePrefs：缺省值与上限', () => {
 test('重试：首个 chunk 就是 429 错误时，重试并只交付成功流', async () => {
   const { withRetryAndLogging } = __internals
   const chunks = []
-  const fakeCtx = { logger: { warn() {} } }
-  const text = { type: 'text-delta', delta: 'hi' }
+  const fakeCtx = { logger: { warn() {} }, llm: { stream: () => next() } }
+  const text = { type: 'text-delta', text: 'hi' }
   const stop = { type: 'finish', reason: { kind: 'stop' } }
   const failure = { status: 429, code: 'RATE_LIMIT', message: '429: rate limited', providerRetryAfterMs: 1 }
   let call = 0
@@ -92,13 +92,13 @@ test('重试：首个 chunk 就是 429 错误时，重试并只交付成功流',
 test('重试：已经输出过内容就不再重试，错误 chunk 原样透传', async () => {
   const { withRetryAndLogging } = __internals
   const chunks = []
-  const fakeCtx = { logger: { warn() {} } }
+  const fakeCtx = { logger: { warn() {} }, llm: { stream: () => next() } }
   const failure = { status: 429, code: 'RATE_LIMIT', message: '429: rate limited', providerRetryAfterMs: 1 }
   let call = 0
   const next = async () => {
     call += 1
     return (async function* () {
-      yield { type: 'text-delta', delta: 'partial' }
+      yield { type: 'text-delta', text: 'partial' }
       yield { type: 'finish', reason: { kind: 'error', failure } }
     })()
   }
@@ -196,7 +196,7 @@ test('shouldRetry：永久性错误即使配置打开也不重试', () => {
   }
 })
 
-test('normalizePrefs：永久性错误的状态开关被强制关闭（旧配置自动纠正）', () => {
+test('normalizePrefs：永久性错误的状态开关被强制关闭', () => {
   const prefs = normalizePrefs({ statuses: { '400': true, '401': true, '402': true, '403': true, '429': true } })
   for (const status of ['400', '401', '402', '403']) {
     assert.equal(prefs.statuses[status], false, status)
@@ -249,8 +249,8 @@ test('backoffMs：服务端给的 60s 被现有封顶压到 30s', () => {
 test('502 在流到一半时返回：重试并交付完整流', async () => {
   const chunks = []
   const warnings = []
-  const fakeCtx = { logger: { warn: (...args) => warnings.push(args) } }
-  const text = { type: 'text-delta', delta: 'good' }
+  const fakeCtx = { logger: { warn: (...args) => warnings.push(args) }, llm: { stream: () => next() } }
+  const text = { type: 'text-delta', text: 'good' }
   const stop = { type: 'finish', reason: { kind: 'stop' } }
   // 真实形态：Cloudflare 502 正文，带 retry_after。用 0 让用例跑得快。
   const failure = {
@@ -263,7 +263,7 @@ test('502 在流到一半时返回：重试并交付完整流', async () => {
     call += 1
     return (async function* () {
       if (call === 1) {
-        yield { type: 'text-delta', delta: 'partial' }
+        yield { type: 'text-delta', text: 'partial' }
         yield { type: 'finish', reason: { kind: 'error', failure } }
         return
       }
@@ -275,21 +275,21 @@ test('502 在流到一半时返回：重试并交付完整流', async () => {
   assert.equal(call, 2)
   // 中间件是边收边转发的，已经交给调用方的 'partial' 收不回来；
   // 第二次尝试从干净状态重新产出。这与既有"传输中断整段重试"的行为一致。
-  assert.deepEqual(chunks, [{ type: 'text-delta', delta: 'partial' }, text, stop])
+  assert.deepEqual(chunks, [{ type: 'text-delta', text: 'partial' }, text, stop])
   assert.ok(warnings.some((args) => String(args[0]).includes('perf-guard: retry') && args[1] === 1))
 })
 
 test('传输中断：即使已输出内容也整段重试', async () => {
   const chunks = []
-  const fakeCtx = { logger: { warn() {} } }
-  const text = { type: 'text-delta', delta: 'hi' }
+  const fakeCtx = { logger: { warn() {} }, llm: { stream: () => next() } }
+  const text = { type: 'text-delta', text: 'hi' }
   const stop = { type: 'finish', reason: { kind: 'stop' } }
   let call = 0
   const next = async () => {
     call += 1
     if (call === 1) {
       return (async function* () {
-        yield { type: 'text-delta', delta: 'partial' }
+        yield { type: 'text-delta', text: 'partial' }
         throw Object.assign(new Error('Connection error.'), { code: 'TRANSPORT' })
       })()
     }
@@ -308,8 +308,8 @@ test('传输中断：即使已输出内容也整段重试', async () => {
 test('上游「没有产出，请稍后重试」：零内容落地，整段重试', async () => {
   const chunks = []
   const warnings = []
-  const fakeCtx = { logger: { warn: (...args) => warnings.push(args) } }
-  const text = { type: 'text-delta', delta: 'recovered' }
+  const fakeCtx = { logger: { warn: (...args) => warnings.push(args) }, llm: { stream: () => next() } }
+  const text = { type: 'text-delta', text: 'recovered' }
   const stop = { type: 'finish', reason: { kind: 'stop' } }
   let call = 0
   const next = async () => {
@@ -336,13 +336,13 @@ test('上游「没有产出，请稍后重试」：零内容落地，整段重�
 
 test('静默截断（没有 finish chunk）也会重试', async () => {
   const chunks = []
-  const fakeCtx = { logger: { warn() {} } }
+  const fakeCtx = { logger: { warn() {} }, llm: { stream: () => next() } }
   const stop = { type: 'finish', reason: { kind: 'stop' } }
   let call = 0
   const next = async () => {
     call += 1
     return (async function* () {
-      yield { type: 'text-delta', delta: 'truncated' }
+      yield { type: 'text-delta', text: 'truncated' }
       if (call === 2) yield stop
     })()
   }
@@ -354,7 +354,7 @@ test('静默截断（没有 finish chunk）也会重试', async () => {
 })
 
 /* ------------------------------------------------------------------ */
-/*  单次 next 契约（DSH 0.2.2-rc.1 / cordis waterfall）                  */
+/*  单次 next 契约（cordis waterfall）                                   */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -415,27 +415,6 @@ test('流级重试：waterfall 的 next 只能调用一次，重试改走 llm.st
   assert.equal(chain.stats.next, 3, '每次 waterfall 只调用一次 next')
 })
 
-test('流级重试：拿不到 llm 服务时，暴露的是原始失败而不是 next() called multiple times', async () => {
-  const { withRetryAndLogging } = __internals
-  const fakeCtx = { logger: { warn() {} } } // 故意不给 llm 服务
-  let adapterCalls = 0
-  const adapter = () => (async function* () {
-    adapterCalls += 1
-    throw new Error('Connection error.')
-  })()
-  const chain = waterfallChain([(options, next) => withRetryAndLogging(fakeCtx, options, next)], adapter)
-
-  await assert.rejects(
-    async () => { for await (const _chunk of chain.run({ provider: 'p', model: 'm' })) { /* 不应产出 */ } },
-    (error) => {
-      assert.equal(error.message, 'Connection error.', '必须是原始传输失败')
-      assert.doesNotMatch(error.message, /next\(\) called multiple times/, '不能把内核内部错误泄给上层')
-      return true
-    },
-  )
-  assert.equal(adapterCalls, 1, '这条路径下本层无法重试，只跑一次')
-})
-
 test('流级重试：自己再入的那一层只透传，不再包装/重试', async () => {
   const { withRetryAndLogging } = __internals
   const LAYERED_RETRY = Symbol.for('dsh-perf-guard.layered-retry')
@@ -484,7 +463,7 @@ test('并发上限：agent 层决策——原生不认 PI_AI_ERROR，由本插�
     retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
     backoff: { initialDelayMs: 500, maxDelayMs: 1000, jitterRatio: 0 },
   }
-  // 新契约：PI_AI_ERROR 不在原生 retryableCodes 里 ⇒ 不该让位，要自己重试
+  // PI_AI_ERROR 不在原生 retryableCodes 里，应当由本插件兜底重试。
   const delays = []
   const attempts = new Map()
   const decision = await decideRequestError(
@@ -496,17 +475,6 @@ test('并发上限：agent 层决策——原生不认 PI_AI_ERROR，由本插�
   assert.deepEqual(decision, { kind: 'retry' })
   assert.deepEqual(delays, [500], '退避取 provider 策略的 initialDelayMs')
   assert.equal(attempts.get('anliang:1:2'), 1)
-
-  // 老契约（载荷无 retryPolicy 键）：走插件默认退避——并发上限属拥塞类，2s 起步
-  const oldDelays = []
-  const oldDecision = await decideRequestError(
-    { logger: { warn() {} } },
-    { provider: 'anliang', turn: 1, step: 2, failure },
-    async () => undefined,
-    { prefs: normalizePrefs({ maxRetries: 2 }), attempts: new Map(), sleep: async (ms) => { oldDelays.push(ms) } },
-  )
-  assert.deepEqual(oldDecision, { kind: 'retry' })
-  assert.deepEqual(oldDelays, [2000], '拥塞类起步 2s，给占用并发额度的请求让路')
 })
 
 test('并发上限：流级重试真的会重新发起一次调用并交付完整流', async () => {
@@ -524,7 +492,7 @@ test('并发上限：流级重试真的会重新发起一次调用并交付完�
     })()
   }
   const chunks = []
-  for await (const chunk of withRetryAndLogging({ logger: { warn() {} } }, { provider: 'p', model: 'm' }, next)) {
+  for await (const chunk of withRetryAndLogging({ logger: { warn() {} }, llm: { stream: () => next() } }, { provider: 'p', model: 'm' }, next)) {
     chunks.push(chunk)
   }
   assert.equal(call, 2, '应当重试一次')

@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
     const API = '/api/perf-guard'
     const STORAGE_KEY = 'dsh-perf-guard:prefs'
     const SCROLL_SELECTOR = '[data-conversation-scroll]'
-    // 新版 Chat 始终渲染折叠占位；following-tail 只在宿主跟随时存在，不能作为能力标记。
+    // DSH Chat 始终渲染折叠占位；following-tail 只在宿主跟随时存在，不能作为能力标记。
     const NATIVE_CHAT_SELECTOR = '[data-chat-turn-spacer]'
     const NATIVE_FOLLOW_SELECTOR = '[data-chat-following-tail]'
     const STYLE_ID = 'dsh-perf-guard-style'
@@ -61,7 +61,6 @@ window.__ModuleLoader__.load({
       autoDegrade: true,
       autoExpandThinking: true,
       smoothReveal: true,
-      followTail: true,
       motion: true,
       hoverIntent: true,
     })
@@ -121,13 +120,9 @@ window.__ModuleLoader__.load({
 
     /** 运行时自检状态：设置页展示，同时挂到 window 上方便排查。 */
     const runtime = {
-      scroller: false,
-      pinned: false,
-      nativeFollow: false,
       thinkSeen: 0,
       thinkOpened: 0,
       seatOpened: 0,
-      follows: 0,
     }
 
     const CSS = [
@@ -501,176 +496,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 旧版 Chat 的平滑跟随；新版的滚动位置、历史锚点和回底按钮由宿主管理。 */
-    function createFollowController(env) {
-      const doc = env.document
-      const win = env.window
-      const isEnabled = env.isEnabled || (() => true)
-      const state = { mode: 'reading', native: false, attached: null }
-      // 切换会话可能短暂卸载 Chat；同一容器不能在过渡期回到旧版控制器。
-      const nativeOwners = new WeakSet()
-      let session = null
-      let frame = 0
-      let intentUntil = 0
-      let pointerDown = false
-      let lastTop = 0
-      let lastGap = 0
-      const sessionOf = (element) => element?.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') ?? null
-      const intentActive = () => pointerDown || env.performance.now() < intentUntil
-      const markIntent = () => { intentUntil = env.performance.now() + 700 }
-
-      function pickScroller() {
-        let best = null
-        for (const element of doc.querySelectorAll(SCROLL_SELECTOR)) {
-          if (element.clientHeight > (best?.clientHeight ?? 0)) best = element
-        }
-        return best
-      }
-
-      function cancelFrame() {
-        if (frame !== 0) win.cancelAnimationFrame(frame)
-        frame = 0
-      }
-
-      function setMode(mode) {
-        if (mode === 'reading') cancelFrame()
-        if (state.mode === mode) return
-        state.mode = mode
-        env.onState?.(mode)
-      }
-
-      function mayWrite() {
-        const element = state.attached
-        return element !== null && !state.native && state.mode === 'follow' && !intentActive()
-          && element.isConnected && isEnabled() && sessionOf(element) === session
-      }
-
-      function step() {
-        frame = 0
-        if (!mayWrite()) return
-        const element = state.attached
-        // 原生 Chat 可能先于下一次挂载检查出现。
-        if (nativeChatMarker(element) !== null) {
-          nativeOwners.add(element)
-          attach()
-          return
-        }
-        if (element.clientHeight <= 0) return
-        const gap = bottomGap(element)
-        if (gap <= 1) return
-        element.scrollTop += Math.max(1, gap * 0.45)
-        env.onFollow?.()
-        frame = win.requestAnimationFrame(step)
-      }
-
-      function onScroll(event) {
-        const element = state.attached
-        if (element === null || event.target !== element || state.native) return
-        const top = element.scrollTop
-        const gap = bottomGap(element)
-        const delta = top - lastTop
-        const sameFloor = Math.abs(top + gap - lastTop - lastGap) < 1
-        // Native scrollbar dragging does not always emit a pointer event.
-        if (delta < -0.5 && (intentActive() || sameFloor)) setMode('reading')
-        // 只在实际向下回底时恢复，不把小幅上滚或布局缩短当成回底。
-        else if (delta > 0.5 && gap <= 1) {
-          intentUntil = 0
-          setMode('follow')
-        }
-        lastTop = top
-        lastGap = gap
-      }
-
-      function inTranscript(event) {
-        const target = event.target
-        return !state.native && state.attached !== null && target?.closest?.(SCROLL_SELECTOR) === state.attached
-          && !target.closest('[data-composer-seat], input, textarea, select, [contenteditable="true"]')
-      }
-
-      function onWheel(event) {
-        if (!inTranscript(event) || event.ctrlKey || event.deltaY === 0) return
-        markIntent()
-        const nested = event.target.closest('[data-step-process-body], [data-turn-process-body], pre')
-        if (event.deltaY < 0 && !(nested && nested.scrollHeight > nested.clientHeight)) setMode('reading')
-      }
-
-      function onPointerDown(event) {
-        if (!inTranscript(event)) return
-        pointerDown = true
-        markIntent()
-      }
-
-      function onPointerUp() { pointerDown = false }
-      function onTouchStart(event) { if (inTranscript(event)) markIntent() }
-
-      function onKeyDown(event) {
-        if (!inTranscript(event)) return
-        if (!['PageUp', 'ArrowUp', 'Home'].includes(event.key) && !(event.shiftKey && event.key === ' ')) return
-        markIntent()
-        setMode('reading')
-      }
-
-      const observer = new env.MutationObserver(() => {
-        if (frame === 0 && mayWrite()) frame = win.requestAnimationFrame(step)
-      })
-
-      function attach() {
-        const element = pickScroller()
-        if (element !== null && !nativeOwners.has(element) && nativeChatMarker(element) !== null) nativeOwners.add(element)
-        const native = element !== null && nativeOwners.has(element)
-        const nextSession = sessionOf(element)
-        if (element === state.attached && native === state.native && nextSession === session) return
-        cancelFrame()
-        observer.disconnect()
-        state.attached = element
-        state.native = native
-        session = nextSession
-        pointerDown = false
-        intentUntil = 0
-        lastTop = element?.scrollTop ?? 0
-        lastGap = element === null ? 0 : bottomGap(element)
-        setMode(element !== null && !native && lastGap <= 1 ? 'follow' : 'reading')
-        if (element !== null && !native) observer.observe(element, { childList: true, subtree: true, characterData: true })
-        env.onAttachment?.(element, native)
-      }
-
-      function start() {
-        const events = {
-          scroll: onScroll, wheel: onWheel, keydown: onKeyDown, touchstart: onTouchStart,
-          pointerdown: onPointerDown, pointerup: onPointerUp, pointercancel: onPointerUp,
-        }
-        attach()
-        const timer = win.setInterval(attach, 1500)
-        for (const [name, fn] of Object.entries(events)) doc.addEventListener(name, fn, { capture: true, passive: true })
-        win.addEventListener?.('blur', onPointerUp)
-        return () => {
-          win.removeEventListener?.('blur', onPointerUp)
-          for (const [name, fn] of Object.entries(events)) doc.removeEventListener(name, fn, true)
-          win.clearInterval(timer)
-          observer.disconnect()
-          cancelFrame()
-          state.attached = null
-          state.native = false
-          setMode('reading')
-          env.onAttachment?.(null, false)
-        }
-      }
-
-      return { start, state }
-    }
-
-    function installFollowTail(isEnabled) {
-      return createFollowController({
-        document, window, performance, MutationObserver, isEnabled,
-        onState: (mode) => { runtime.pinned = mode === 'follow' },
-        onAttachment: (element, native) => {
-          runtime.scroller = element !== null
-          runtime.nativeFollow = native
-        },
-        onFollow: () => { runtime.follows += 1 },
-      }).start()
-    }
-
     /** 中键关闭标签页（dockkit 标签 chip 上的 [data-dockkit-tab-close]）。 */
     /**
      * 侧边栏会话行的「悬停详情」防抖（hover intent）。
@@ -909,14 +734,12 @@ window.__ModuleLoader__.load({
         applyPrefs(next)
       }
 
-      const nativeFollow = runtime.nativeFollow
       const GROUPS = [
         {
-          title: '思考链与跟随',
+          title: '思考链与展开',
           hint: '流式输出期间的阅读偏好。',
           rows: [
             ['autoExpandThinking', '自动展开思考链', '仅在贴底时展开正在运行的思考行和可见过程组。'],
-            ['followTail', nativeFollow ? '跟随最新输出' : '旧版兼容跟随', null],
             ['smoothReveal', '展开平滑动画', '思考链与过程组展开时淡入并轻微上移；系统开启「减少动态效果」时自动取消动画。'],
           ],
         },
@@ -990,9 +813,7 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'dsh-pg-row', key },
                 h('div', { className: 'dsh-pg-row-main' }, h('b', null, title), desc && h('span', null, desc)),
-                key === 'followTail' && nativeFollow
-                  ? h('span', { style: { flexShrink: 0 } }, '由 DSH 管理')
-                  : h(Switch, { on: Boolean(prefs[key]), onToggle: () => toggle(key) }),
+                h(Switch, { on: Boolean(prefs[key]), onToggle: () => toggle(key) }),
               ),
             ),
           ),
@@ -1122,14 +943,11 @@ window.__ModuleLoader__.load({
           'section',
           { className: 'dsh-pg-group' },
           h('div', { className: 'dsh-pg-group-title' }, '自检'),
-          h('div', { className: 'dsh-pg-group-hint' }, '跟随或展开没生效时先看这里；也可以在 DevTools 里执行 window.__dshPerfGuard 查看实时状态。'),
+          h('div', { className: 'dsh-pg-group-hint' }, '展开没生效时先看这里；也可以在 DevTools 里执行 window.__dshPerfGuard 查看实时状态。'),
           h(
             'div',
             { className: 'dsh-pg-grid' },
-            h('div', { className: 'dsh-pg-card' }, h('em', null, '滚动容器'), h('strong', null, runtime.scroller ? '已连接' : '未找到')),
-            h('div', { className: 'dsh-pg-card' }, h('em', null, '跟随控制'), h('strong', null, !runtime.scroller ? '未检测到' : runtime.nativeFollow ? 'DSH 原生' : !prefs.followTail ? '已关闭' : runtime.pinned ? '兼容跟随' : '阅读中')),
             h('div', { className: 'dsh-pg-card' }, h('em', null, '思考行 发现/展开'), h('strong', null, runtime.thinkSeen + ' / ' + runtime.thinkOpened)),
-            !runtime.nativeFollow && h('div', { className: 'dsh-pg-card' }, h('em', null, '兼容跟随帧数'), h('strong', null, String(runtime.follows))),
           ),
         ),
         sessions && sessions.largest.length > 0
@@ -1169,7 +987,6 @@ window.__ModuleLoader__.load({
       ctx.effect(() => installScrollGovernor(() => readPrefs().scrollGovernor))
       ctx.effect(() => installAutoDegrade(() => readPrefs().autoDegrade))
       ctx.effect(() => installAutoExpandThinking(() => readPrefs().autoExpandThinking))
-      ctx.effect(() => installFollowTail(() => readPrefs().followTail))
       ctx.effect(() => installMotion(() => readPrefs().motion))
       ctx.effect(() => installMiddleClickClose())
       ctx.effect(() => installHoverIntent(() => readPrefs().hoverIntent))
@@ -1192,7 +1009,7 @@ window.__ModuleLoader__.load({
     exports.apply = apply
     exports.inject = ['slots']
     /** 仅供客户端回归测试。 */
-    exports.__internals = { createFollowController, canAutoReveal, installHoverIntent }
+    exports.__internals = { canAutoReveal, installHoverIntent }
 
     return module.exports
   },

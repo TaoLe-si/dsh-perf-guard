@@ -9,11 +9,11 @@
  *  3. 自动重试：按状态码分别开关 + 可选上限，只在「尚未吐出任何内容」时重试，
  *     避免重复输出；429 优先使用 Retry-After。
  *
- * 版本适配：目标为 DSH 0.3.0-rc.1。流与重试契约仍用「能力探测」而不是版本号判断：
- *  - finish chunk 的 reason：旧版给 stopReason 文案，新版是判别式 kind='max-tokens'；
- *  - 失败对象：新版带归一化 code（TRANSPORT/TIMEOUT/EMPTY_RESPONSE/RATE_LIMIT/SERVER）；
- *  - agent/request-error 载荷：新版多一个 retryPolicy，且下游有原生
- *    @deepseek-ai/dsh-llm-retry 在同一个 waterfall 上做重试。
+ * 目标为 DSH 0.3.0-rc.3+ 的 LLM 契约：
+ *  - finish chunk 用判别式 reason.kind（含 max-tokens / error / aborted）；
+ *  - 文本增量在 chunk.text，块内容在 block-end.block；
+ *  - 失败带归一化 code；agent/request-error 载荷带 retryPolicy，且下游有原生
+ *    @deepseek-ai/dsh-llm-retry 在同一个 waterfall 上先决策。
  *
  * 刻意不做的事：不裁剪、不重写任何 session 日志。
  */
@@ -46,11 +46,7 @@ const MAX_LOGGED_FILES = 5000
 /** 用户可配置重试的状态码。 */
 const WATCHED_STATUSES = ['400', '401', '402', '403', '429', '502', '503']
 
-/**
- * DSH 0.2.2-rc.1 起 LLM 失败自带归一化 code（@deepseek-ai/dsh-llm/lib/types/error.js）。
- * 旧版本只有适配器原始 code（PI_AI_ERROR 之类）加正文，所以这层映射只是**补充**：
- * 新信号有就用，没有就退回按状态码/正文分类，旧版行为不受影响。
- */
+/** LLM 失败的归一化 code（@deepseek-ai/dsh-llm/lib/types/error.js）；未知 code 仍按正文分类。 */
 const NON_RETRYABLE_CODES = new Set(['ABORTED', 'CANCELLED', 'CONTENT_REFUSED'])
 const NORMALIZED_TRANSPORT_CODES = new Set([
   'TRANSPORT',      // pi-ai :1473 network|socket|ECONN*|other side closed|terminated
@@ -128,7 +124,7 @@ function prefsPath() {
 let retryPrefs = null
 
 /**
- * 归一化思维链处理方式，并兼容 1.3.0 的布尔字段 `stripThinking`。
+ * 归一化思维链处理方式。
  *
  * @param {object} raw - 原始配置。
  * @returns {'keep' | 'strip' | 'off'} 处理方式。
@@ -136,8 +132,6 @@ let retryPrefs = null
 function normalizeThinkingMode(raw) {
   const mode = raw?.thinkingMode
   if (mode === 'keep' || mode === 'strip' || mode === 'off') return mode
-  // 旧字段：false 即「不处理」；true 在 1.3.x 的语义是丢弃，但保留内容更符合预期，故回落到默认 keep。
-  if (raw?.stripThinking === false) return 'off'
   return DEFAULT_RETRY_PREFS.thinkingMode
 }
 
@@ -519,20 +513,6 @@ function backoffMs(info, attempt) {
   // 起步就给到 2s，让占用并发额度的那个请求先跑完。
   const base = info.status === 429 || info.busy === true ? 2000 : 800
   return Math.min(base * 2 ** attempt, 15_000)
-}
-
-/**
- * 新版（DSH 0.2.2-rc.1+）的 `agent/request-error` 载荷带 `retryPolicy` 键。
- *
- * 按**键是否存在**判定，而不是看值：新版由 llm 服务从 provider 注册表解析后注入，
- * 即使 provider 没显式配置也一定存在（默认 normal 策略）；旧版（0.2.1-rc.4）
- * 的载荷里根本没有这个键。
- *
- * @param {object} payload - agent/request-error 载荷。
- * @returns {boolean} 是否新契约。
- */
-function hasNativeRetryContract(payload) {
-  return payload !== null && typeof payload === 'object' && Object.prototype.hasOwnProperty.call(payload, 'retryPolicy')
 }
 
 /**
@@ -919,7 +899,7 @@ function createThinkingRouter() {
  * （lib/index.js：if (called) throw new Error('next() called multiple times')），
  * 而流级重试必须重新发起一次模型调用。所以重试时不再调 next()，而是带上这个标记
  * 重新进入 llm.stream()：waterfall 从最外层重跑，本中间件认出标记后只透传，
- * 不会层层套娃。旧内核的 next 可重复调用，走同一条重新进入的路径也无害。
+ * 不会层层套娃。
  */
 const LAYERED_RETRY = Symbol.for('dsh-perf-guard.layered-retry')
 
@@ -928,17 +908,12 @@ function isLayeredRetry(options) {
   return options !== null && typeof options === 'object' && options[LAYERED_RETRY] === true
 }
 
-/** 内核拒绝二次调用 next 时抛的错。 */
-function isSingleShotNextError(error) {
-  return error instanceof Error && /next\(\) called multiple times/.test(error.message)
-}
-
 /**
  * 打开一次模型调用流。
  *
  * 第 0 次走 waterfall 的 next()；重试必须重新发起调用，但 next() 不能二次调用
- * （DSH 0.2.2-rc.1 的 cordis 会抛 next() called multiple times），所以改为重新进入
- * llm.stream() 并带上 {@link LAYERED_RETRY} 标记。
+ * （cordis 会抛 next() called multiple times），所以改为重新进入 llm.stream()
+ * 并带上 {@link LAYERED_RETRY} 标记。
  *
  * @param {object} ctx - 插件上下文（取 llm 服务）。
  * @param {object} options - 本次请求。
@@ -949,11 +924,8 @@ function isSingleShotNextError(error) {
 async function openStream(ctx, options, next, attempt) {
   if (attempt === 0) return await next()
   const llm = ctx?.llm
-  if (llm !== undefined && llm !== null && typeof llm.stream === 'function') {
-    return llm.stream({ ...options, [LAYERED_RETRY]: true })
-  }
-  // 拿不到 llm 服务时退回老路（旧内核的 next 可重复调用）；新版会抛错，由调用方兜底。
-  return await next()
+  if (typeof llm?.stream !== 'function') throw new Error('perf-guard: llm.stream is unavailable for retry')
+  return llm.stream({ ...options, [LAYERED_RETRY]: true })
 }
 
 async function* withRetryAndLogging(ctx, options, next) {
@@ -964,8 +936,6 @@ async function* withRetryAndLogging(ctx, options, next) {
   }
 
   const prefs = await loadRetryPrefs()
-  /** 上一次的失败；重试不了时用它把「原始失败」交回上层，而不是暴露内部错误。 */
-  let lastFailure = null
   for (let attempt = 0; ; attempt += 1) {
     const attemptNumber = attempt + 1
     let emitted = false
@@ -998,7 +968,6 @@ async function* withRetryAndLogging(ctx, options, next) {
         if (chunk !== null && typeof chunk === 'object' && chunk.type === 'finish') {
           sawFinish = true
           const reasonKind = String(chunk.reason?.kind ?? '')
-          const stopReason = String(chunk.reason?.stopReason ?? chunk.reason?.reason ?? reasonKind)
           if (chunk.reason?.kind === 'error') {
             pending = { failure: chunk.reason.failure, chunk }
             break
@@ -1007,24 +976,21 @@ async function* withRetryAndLogging(ctx, options, next) {
             yield finishChunk(chunk)
             return
           }
-          // 输出被截断时适配器仍按正常结束上报，只能靠 finish 自己识别：
-          // 旧契约把原因放在 stopReason 文案里（length / max_tokens），
-          // 新契约（0.2.2-rc.1+）改成判别式 kind='max-tokens'，两种都要认，
-          // 否则升级后这条告警会静默失效。
-          if (reasonKind === 'max-tokens' || /length|max[_-]?tokens?|max[_-]?output/i.test(stopReason)) {
+          // 输出被截断时适配器仍按正常结束上报，只能靠 finish 的 max-tokens 识别。
+          if (reasonKind === 'max-tokens') {
             if (prefs.logErrors) {
               ctx.logger?.warn?.(
                 'perf-guard: output truncated (finish=%s, %s chars) · %s/%s · 重试通常无效，建议提高该模型的 maxTokens',
-                stopReason,
+                reasonKind,
                 emittedChars,
                 options?.provider ?? '-',
                 options?.model ?? '-',
               )
             }
-            pending = { failure: { code: 'TRUNCATED', message: 'finish reason ' + stopReason + ' after ' + emittedChars + ' chars' }, chunk, truncated: true }
+            pending = { failure: { code: 'TRUNCATED', message: 'finish reason ' + reasonKind + ' after ' + emittedChars + ' chars' }, chunk, truncated: true }
             break
           }
-          // 正常完成：先把可能被扣住的尾巴交出来（半个标签、或 delta-only 协议下的残留）。
+          // 正常完成：先把可能被扣住的标签尾巴交出来。
           if (router !== null) {
             for (const produced of router.flush()) {
               emitted = true
@@ -1043,8 +1009,7 @@ async function* withRetryAndLogging(ctx, options, next) {
           yield finishChunk(chunk)
           continue
         }
-        // 新契约的文本增量字段是 text（旧版是 delta），两个都认，否则字数统计恒为 0。
-        const piece = typeof chunk?.text === 'string' ? chunk.text : typeof chunk?.delta === 'string' ? chunk.delta : ''
+        const piece = typeof chunk?.text === 'string' ? chunk.text : ''
         // keep 模式：把正文里的思维链改写成 reasoning 块（内容保留、界面折叠显示）。
         if (router !== null) {
           if (chunk?.type === 'block-start' && chunk.blockType === 'text') {
@@ -1100,15 +1065,7 @@ async function* withRetryAndLogging(ctx, options, next) {
         yield outgoing
       }
     } catch (error) {
-      if (attempt > 0 && isSingleShotNextError(error) && lastFailure !== null) {
-        // 内核不允许二次调用 next 且拿不到 llm 服务：这一层没法再重试。
-        // 把上一次的原始失败原样交回上层，让 agent/request-error（原生 llm-retry
-        // 或本插件）接手 —— 否则会把 next() called multiple times 暴露成回合失败。
-        pending = { ...lastFailure, noRetry: true }
-        lastFailure = null
-      } else {
-        pending = { failure: undefined, error }
-      }
+      pending = { failure: undefined, error }
     }
 
     // 流结束却没有 finish chunk：静默截断（代理掐断、连接提前关闭）。
@@ -1131,7 +1088,7 @@ async function* withRetryAndLogging(ctx, options, next) {
       )
     }
 
-    const retryable = pending.noRetry === true ? false : shouldRetry({
+    const retryable = shouldRetry({
       prefs,
       info,
       emitted,
@@ -1152,7 +1109,6 @@ async function* withRetryAndLogging(ctx, options, next) {
       throw pending.error
     }
 
-    lastFailure = pending
     const delay = backoffMs(info, attempt)
     ctx.logger?.warn?.(
       'perf-guard: retry %s/%s in %sms after %s%s%s',
@@ -1171,18 +1127,17 @@ async function* withRetryAndLogging(ctx, options, next) {
 /**
  * `agent/request-error` 的恢复决策：宿主「这一步的模型请求失败了」的扩展点。
  *
- * **契约变化（DSH 0.2.2-rc.1）**。这个 waterfall 只把**最外层 listener** 的返回值
+ * 这个 waterfall 只把**最外层 listener** 的返回值
  * 交给 agent loop（cordis `events.waterfall` 的 `return dispatch()`），而 loop 里是
  *
  *     const action = await this.dispatch.waterfall('agent/request-error', {...}, () => Promise.resolve(void 0))
  *     if (action?.kind !== 'retry') throw new LlmError(...)
  *
  * 所以 listener 若不把 `next()` 的结论传回去，就等于**否掉**下游已经做出的重试决定。
- * 新版下游正坐着原生 @deepseek-ai/dsh-llm-retry（durable 的 llm/retry 事件 + 投影计数），
- * 而旧版（0.2.1-rc.4）没有下游，`next()` 恒等于 `() => Promise.resolve(undefined)`。
- * 因此统一先 `await next()`：对旧版是空操作，对新版是「让原生先决」。
+ * 下游是原生 @deepseek-ai/dsh-llm-retry（durable 的 llm/retry 事件 + 投影计数）。
+ * 因此先 `await next()`，让原生先决并把它的结论原样传上去。
  *
- * 新版还会在载荷里给出 `retryPolicy`（provider 注册时解析，见
+ * 载荷里还有 `retryPolicy`（provider 注册时解析，见
  * @deepseek-ai/dsh-llm/lib/types/retry-policy.js）。若某 code 由原生接管，本插件让位：
  * 原生此刻没有给出 retry，说明策略不允许或预算已耗尽，再加码只会双重退避并绕开上限。
  *
@@ -1218,17 +1173,16 @@ async function decideRequestError(ctx, payload, next, hooks = {}) {
   }
   if (downstream !== undefined && downstream !== null) return downstream
 
-  // 2) 下游没表态，才轮到本插件的老策略（传输中断 / 上游空转）。
+  // 2) 下游没表态，才轮到本插件的兜底策略（传输中断 / 上游空转）。
   if (prefs.retryTransport !== true) return undefined
   const failure = payload?.failure
   const message = String(failure?.message ?? '')
   const code = String(failure?.code ?? '')
   if (!isTransportFailure(failure, undefined, message)) return undefined
 
-  // 3) 新版：该 code 若属于原生策略的职责范围，让位。
-  const newContract = hasNativeRetryContract(payload)
-  const policy = newContract ? payload.retryPolicy : undefined
-  if (newContract && prefs.respectNativePolicy !== false && isNativeOwned(policy, code)) {
+  // 3) 该 code 若属于原生策略的职责范围，让位。
+  const policy = payload?.retryPolicy
+  if (prefs.respectNativePolicy !== false && isNativeOwned(policy, code)) {
     logger?.warn?.(
       'perf-guard: agent retry skipped · native llm-retry owns code %s · %s',
       code || '-',
@@ -1237,7 +1191,7 @@ async function decideRequestError(ctx, payload, next, hooks = {}) {
     return undefined
   }
 
-  // 4) 本插件自己的重试（旧版一直如此；新版只兜原生不接管的 code）。
+  // 4) 本插件自己的重试（只兜原生不接管的 code）。
   const key = String(payload?.provider ?? '-') + ':' + String(payload?.turn ?? '-') + ':' + String(payload?.step ?? '-')
   const used = attempts.get(key) ?? 0
   // 与流级同一套封顶：-1 只是「不受用户设定限制」，仍受安全上限约束。
@@ -1279,7 +1233,7 @@ async function decideRequestError(ctx, payload, next, hooks = {}) {
     used + 1,
     prefs.maxRetries < 0 ? 'inf' : prefs.maxRetries,
     delay,
-    newContract ? ' (plugin-owned code)' : '',
+    ' (plugin-owned code)',
     payload?.provider ?? '-',
     message.slice(0, 200),
   )
@@ -1487,12 +1441,11 @@ export function apply(ctx) {
           retry: await loadRetryPrefs(),
           contract: {
             nativeRetryAvailable: nativeRetry,
-            // 新契约：先 await next() 让原生重试表态，再决定是否自行重试。
             requestError: 'waterfall-chain',
-            emitChars: 'text|delta',
-            truncation: 'max-tokens|stopReason',
+            emitChars: 'text',
+            truncation: 'max-tokens',
           },
-          thinking: { stripThinking: (await loadRetryPrefs()).stripThinking, strippedChars: thinkingStrippedChars },
+          thinking: { mode: (await loadRetryPrefs()).thinkingMode, strippedChars: thinkingStrippedChars },
           errors: recentErrors.slice(0, 20),
         })
       }),
@@ -1513,8 +1466,8 @@ export function apply(ctx) {
     },
   ]
 
-  // 新版 llm 服务是否暴露 providerRetryPolicy（0.2.2-rc.1+）。仅用于日志与自检展示：
-  // 真正的决策依据是 agent/request-error 载荷里的 retryPolicy 键。
+  // llm 服务是否暴露 providerRetryPolicy。仅用于日志与自检展示：
+  // 真正的决策依据是 agent/request-error 载荷里的 retryPolicy。
   let nativeRetry = false
 
   try {
@@ -1533,9 +1486,8 @@ export function apply(ctx) {
       nativeRetry = false
     }
     logger?.info?.(
-      'perf-guard: LLM 契约 %s（%s）',
-      nativeRetry ? 'new (providerRetryPolicy present)' : 'legacy (no providerRetryPolicy)',
-      nativeRetry ? 'llm.providerRetryPolicy 存在，原生 llm-retry 可能已在同一 waterfall 上' : '无 providerRetryPolicy',
+      'perf-guard: native llm-retry %s',
+      nativeRetry ? 'available (providerRetryPolicy present)' : 'unavailable (providerRetryPolicy missing)',
     )
     const off = child.on('llm/stream', (options, next) => withRetryAndLogging(child, options, next))
     child.effect(() => () => off())
@@ -1543,7 +1495,7 @@ export function apply(ctx) {
 
     // agent/request-error：宿主把「上游输出中断」这类失败包成 turn 级错误，
     // llm/stream 里已经看不到，只能在这一层要求重试。决策逻辑见 decideRequestError
-    //（新契约下先让下游原生 llm-retry 表态，再按本插件策略兜底）。
+    //（先让下游原生 llm-retry 表态，再按本插件策略兜底）。
     const attempts = new Map()
     const offAgent = child.on('agent/request-error', (payload, next) =>
       decideRequestError(child, payload, next, { attempts }))
@@ -1626,7 +1578,6 @@ export const __internals = {
   createThinkingRouter,
   stripThinkingText,
   resetPrefsCache,
-  hasNativeRetryContract,
   isNativeOwned,
   backoffMsFromPolicy,
   decideRequestError,
